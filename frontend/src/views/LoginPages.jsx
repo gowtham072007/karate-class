@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import Modal from "../components/Modal";
+import InteractiveDojoArena from "../components/InteractiveDojoArena";
 
 function KarateSilhouette({ className = "w-11 h-11" }) {
   return (
@@ -149,16 +150,16 @@ export default function LoginPages({
 
   return (
     <div className="relative min-h-screen flex flex-col justify-between overflow-hidden bg-zinc-950 text-white font-poppins">
-      {/* High-Resolution Karate Dojo Background Image */}
+      {/* High-Resolution Empty Karate Dojo Background Image */}
       <div
         className="fixed inset-0 bg-cover bg-center bg-no-repeat scale-105"
-        style={{ backgroundImage: "url('/images/dojo-login-bg.jpg')" }}
+        style={{ backgroundImage: "url('/images/dojo-empty-bg.jpg')" }}
         aria-hidden="true"
       />
 
       {/* Cinematic Dark Vignette & Readability Overlay */}
       <div
-        className="fixed inset-0 bg-gradient-to-b from-black/80 via-black/50 to-black/85"
+        className="fixed inset-0 bg-gradient-to-b from-black/75 via-black/45 to-black/85"
         aria-hidden="true"
       />
 
@@ -173,14 +174,21 @@ export default function LoginPages({
         aria-hidden="true"
       />
 
+      {/* Interactive GSAP Articulated Karate Fighters */}
+      <InteractiveDojoArena
+        leftAccent={isMaster ? "red" : "blue"}
+        rightAccent={isMaster ? "red" : "blue"}
+        compact
+      />
+
       {/* Top Dojo Header */}
-      <header className="relative z-10 pt-5 pb-1 px-4 text-center">
+      <header className="pointer-events-none relative z-20 pt-5 pb-1 px-4 text-center">
         {onBackHome && (
           <div className="max-w-7xl mx-auto flex justify-start mb-2">
             <button
               type="button"
               onClick={onBackHome}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-black/60 hover:bg-zinc-900 border border-white/15 text-xs font-bold text-zinc-200 hover:text-white transition-colors cursor-pointer backdrop-blur-sm"
+              className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-black/60 hover:bg-zinc-900 border border-white/15 text-xs font-bold text-zinc-200 hover:text-white transition-colors cursor-pointer backdrop-blur-sm"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Home
@@ -199,9 +207,9 @@ export default function LoginPages({
       </header>
 
       {/* Center Dark Transparent Login Panel */}
-      <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-6">
+      <main className="pointer-events-none relative z-20 flex-1 flex items-center justify-center px-4 py-6">
         <div
-          className={`w-full max-w-md rounded-3xl bg-zinc-950/82 backdrop-blur-xl border shadow-[0_24px_70px_rgba(0,0,0,0.85)] overflow-hidden transition-all duration-300 ${
+          className={`pointer-events-auto w-full max-w-md rounded-3xl bg-zinc-950/82 backdrop-blur-xl border shadow-[0_24px_70px_rgba(0,0,0,0.85)] overflow-hidden transition-all duration-300 ${
             isMaster
               ? "border-red-500/60 shadow-red-950/40"
               : "border-blue-500/60 shadow-blue-950/40"
