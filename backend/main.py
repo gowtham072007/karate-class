@@ -244,6 +244,56 @@ def health() -> Dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/api/public/home")
+def public_home_data() -> Dict[str, Any]:
+    """Read-only public showcase data for the academy homepage (zero student/fee/auth data)."""
+    conn = get_connection()
+    try:
+        settings = get_settings_map(conn)
+        batches = dict_rows(
+            conn.execute(
+                "SELECT id, name, description FROM batches ORDER BY id ASC"
+            ).fetchall()
+        )
+        schedules = dict_rows(
+            conn.execute(
+                """
+                SELECT t.id, t.weekday, t.start_time, t.end_time,
+                       COALESCE(b.name, 'Open Batch') AS batch_name,
+                       t.instructor, t.session_focus, t.room
+                FROM timetable t
+                LEFT JOIN batches b ON t.batch_id = b.id
+                """
+            ).fetchall()
+        )
+        order_map = {d: i for i, d in enumerate(WEEKDAYS)}
+        schedules.sort(key=lambda r: (order_map.get(r["weekday"], 99), r["start_time"]))
+
+        rules = dict_rows(
+            conn.execute(
+                """
+                SELECT id, rule_number, title, description, category
+                FROM class_rules
+                WHERE is_active = 1
+                ORDER BY rule_number ASC, id ASC
+                """
+            ).fetchall()
+        )
+        return {
+            "academy": {
+                "academy_name": settings.get("academy_name", "Karate Academy"),
+                "academy_subtitle": settings.get("academy_subtitle", ""),
+                "academy_phone": settings.get("academy_phone", ""),
+                "academy_address": settings.get("academy_address", ""),
+            },
+            "batches": batches,
+            "timetable": schedules,
+            "rules": rules,
+        }
+    finally:
+        conn.close()
+
+
 # ---------------- AUTHENTICATION & ADMIN ACCOUNTS ----------------
 @app.get("/api/auth/status")
 def auth_status() -> Dict[str, Any]:

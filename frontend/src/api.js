@@ -70,7 +70,8 @@ function buildQuery(params = {}) {
 }
 
 export const api = {
-  // Auth
+  // Public Homepage & Auth
+  getPublicHome: () => request("/public/home", { skipAuthRedirect: true }),
   getAuthStatus: () => request("/auth/status", { skipAuthRedirect: true }),
   masterSetup: (data) =>
     request("/auth/master-setup", {

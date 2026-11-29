@@ -40,6 +40,15 @@ def _actor_from_token(token: str):
 
 def test_unauthenticated_blocked_and_single_master_setup():
     assert api.health()["status"] == "ok"
+    pub = api.public_home_data()
+    assert "academy" in pub
+    assert pub["batches"] == []
+    assert pub["timetable"] == []
+    assert pub["rules"] == []
+    assert "students" not in pub
+    assert "fee_payments" not in pub
+    assert "jwt_secret" not in pub["academy"]
+
     status = api.auth_status()
     assert status["master_configured"] is False
 

@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   ArrowRight,
+  ArrowLeft,
   KeyRound,
   Lock,
   User,
@@ -33,6 +34,7 @@ function KarateSilhouette({ className = "w-11 h-11" }) {
 export default function LoginPages({
   mode, // "master" | "admin"
   onSwitchMode,
+  onBackHome,
   masterConfigured,
   academyName = "Karate Academy",
   onAuthSuccess,
@@ -173,6 +175,18 @@ export default function LoginPages({
 
       {/* Top Dojo Header */}
       <header className="relative z-10 pt-5 pb-1 px-4 text-center">
+        {onBackHome && (
+          <div className="max-w-7xl mx-auto flex justify-start mb-2">
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-black/60 hover:bg-zinc-900 border border-white/15 text-xs font-bold text-zinc-200 hover:text-white transition-colors cursor-pointer backdrop-blur-sm"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Home
+            </button>
+          </div>
+        )}
         <h1 className="font-pepita text-5xl sm:text-7xl md:text-[5rem] font-normal tracking-wide leading-none drop-shadow-[0_6px_22px_rgba(0,0,0,0.95)] select-none">
           <span className="text-white">{firstWord} </span>
           <span className="text-[#ff2424] drop-shadow-[0_4px_18px_rgba(220,38,38,0.65)]">

@@ -28,6 +28,7 @@ import {
 import ToastContainer from "./components/Toast";
 import FullScreenRules from "./components/FullScreenRules";
 import SettingsModal from "./components/SettingsModal";
+import HomePage from "./views/HomePage";
 import LoginPages from "./views/LoginPages";
 import DashboardView from "./views/DashboardView";
 import StudentsView from "./views/StudentsView";
@@ -53,9 +54,11 @@ const BASE_NAV_ITEMS = [
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [masterConfigured, setMasterConfigured] = useState(true);
-  const [loginMode, setLoginMode] = useState(() => {
+  const [publicPage, setPublicPage] = useState(() => {
     const p = window.location.pathname.toLowerCase();
-    return p.includes("admin-login") ? "admin" : "master";
+    if (p.includes("master-login")) return "master_login";
+    if (p.includes("admin-login")) return "admin_login";
+    return "home";
   });
   const [currentUser, setCurrentUser] = useState(null);
 
@@ -101,23 +104,33 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
-    const wasAdmin = currentUser?.role === "admin";
     setAuthToken("");
     setCurrentUser(null);
     setDashboardData(null);
     setBatches([]);
     setActiveView("dashboard");
-    const targetMode = wasAdmin ? "admin" : "master";
-    setLoginMode(targetMode);
-    window.history.replaceState(null, "", targetMode === "admin" ? "/admin-login" : "/master-login");
-  }, [currentUser?.role]);
+    setPublicPage("home");
+    window.history.replaceState(null, "", "/");
+  }, []);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setCurrentUser(null);
       setDashboardData(null);
       setBatches([]);
+      setPublicPage("home");
     });
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const p = window.location.pathname.toLowerCase();
+      if (p.includes("master-login")) setPublicPage("master_login");
+      else if (p.includes("admin-login")) setPublicPage("admin_login");
+      else setPublicPage("home");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   const bootstrapAuth = useCallback(async () => {
@@ -194,8 +207,14 @@ export default function App() {
   };
 
   const handleSwitchLoginMode = (mode) => {
-    setLoginMode(mode);
-    window.history.replaceState(null, "", mode === "admin" ? "/admin-login" : "/master-login");
+    const targetPage = mode === "admin" ? "admin_login" : "master_login";
+    setPublicPage(targetPage);
+    window.history.pushState(null, "", mode === "admin" ? "/admin-login" : "/master-login");
+  };
+
+  const handleBackHome = () => {
+    setPublicPage("home");
+    window.history.pushState(null, "", "/");
   };
 
   const handleNavigate = (viewId) => {
@@ -231,16 +250,23 @@ export default function App() {
   }
 
   if (!currentUser) {
+    if (publicPage === "home") {
+      return (
+        <>
+          <HomePage onNavigateLogin={handleSwitchLoginMode} />
+          <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+        </>
+      );
+    }
     return (
       <>
         <LoginPages
-          mode={loginMode}
+          mode={publicPage === "admin_login" ? "admin" : "master"}
           onSwitchMode={handleSwitchLoginMode}
+          onBackHome={handleBackHome}
           masterConfigured={masterConfigured}
           academyName={academyName}
           onAuthSuccess={handleAuthSuccess}
-          theme={theme}
-          onToggleTheme={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
           notify={notify}
         />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
