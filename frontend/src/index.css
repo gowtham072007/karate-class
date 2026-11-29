@@ -139,6 +139,20 @@ html.dark textarea::placeholder {
   animation: dojoMist 12s ease-in-out infinite;
 }
 
+@font-face {
+  font-family: "Pepita Script";
+  src: local("Pepita Script"), local("PepitaScript"), local("Pepita");
+  font-display: swap;
+}
+
+.font-pepita {
+  font-family: "Pepita Script", "Great Vibes", "Alex Brush", "Brush Script MT", cursive;
+}
+
+.font-poppins {
+  font-family: "Poppins", "Inter", system-ui, -apple-system, sans-serif;
+}
+
 /* Custom sleek scrollbar */
 ::-webkit-scrollbar {
   width: 7px;

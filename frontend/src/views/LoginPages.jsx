@@ -135,13 +135,18 @@ export default function LoginPages({
     }
   };
 
-  const displayName = academyName.trim() || "Karate Academy";
+  const toTitleCase = (str) =>
+    str
+      .toLowerCase()
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+
+  const displayName = toTitleCase(academyName.trim() || "Karate Academy");
   const words = displayName.split(/\s+/);
-  const firstWord = words.length > 1 ? words.slice(0, -1).join(" ") : "KARATE";
-  const lastWord = words.length > 1 ? words[words.length - 1] : words[0] || "ACADEMY";
+  const firstWord = words.length > 1 ? words.slice(0, -1).join(" ") : "Karate";
+  const lastWord = words.length > 1 ? words[words.length - 1] : words[0] || "Academy";
 
   return (
-    <div className="relative min-h-screen flex flex-col justify-between overflow-hidden bg-zinc-950 text-white">
+    <div className="relative min-h-screen flex flex-col justify-between overflow-hidden bg-zinc-950 text-white font-poppins">
       {/* High-Resolution Karate Dojo Background Image */}
       <div
         className="fixed inset-0 bg-cover bg-center bg-no-repeat scale-105"
@@ -167,12 +172,14 @@ export default function LoginPages({
       />
 
       {/* Top Dojo Header */}
-      <header className="relative z-10 pt-6 pb-2 px-4 text-center">
-        <h1 className="text-3xl sm:text-5xl font-black tracking-tight uppercase drop-shadow-[0_4px_16px_rgba(0,0,0,0.9)]">
+      <header className="relative z-10 pt-5 pb-1 px-4 text-center">
+        <h1 className="font-pepita text-5xl sm:text-7xl md:text-[5rem] font-normal tracking-wide leading-none drop-shadow-[0_6px_22px_rgba(0,0,0,0.95)] select-none">
           <span className="text-white">{firstWord} </span>
-          <span className="text-red-500">{lastWord}</span>
+          <span className="text-[#ff2424] drop-shadow-[0_4px_18px_rgba(220,38,38,0.65)]">
+            {lastWord}
+          </span>
         </h1>
-        <p className="text-[11px] sm:text-xs font-extrabold tracking-[0.35em] text-zinc-200 uppercase mt-2 drop-shadow">
+        <p className="font-poppins text-[11px] sm:text-xs font-bold tracking-[0.32em] text-zinc-200 uppercase mt-2.5 drop-shadow">
           Discipline • Strength • Self Defence
         </p>
       </header>
