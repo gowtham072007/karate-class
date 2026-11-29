@@ -536,7 +536,7 @@ export default function KumiteScoreboardTab({
         {/* 3-Column Arena Grid: RED | CLOCK | BLUE */}
         <div className="grid grid-cols-1 lg:grid-cols-12">
           {/* RED CORNER (AKA) */}
-          <div className="lg:col-span-5 p-6 bg-gradient-to-br from-red-700 via-red-600 to-red-800 flex flex-col justify-between gap-5">
+          <div className="kumite-corner lg:col-span-5 p-6 bg-gradient-to-br from-red-700 via-red-600 to-red-800 flex flex-col justify-between gap-5">
             <div>
               <div className="flex items-center justify-between gap-2 mb-2">
                 <span className="px-3 py-1 rounded-lg bg-black/30 text-xs font-black tracking-widest uppercase">
@@ -776,7 +776,7 @@ export default function KumiteScoreboardTab({
           </div>
 
           {/* BLUE CORNER (AO) */}
-          <div className="lg:col-span-5 p-6 bg-gradient-to-br from-blue-700 via-blue-600 to-blue-800 flex flex-col justify-between gap-5">
+          <div className="kumite-corner lg:col-span-5 p-6 bg-gradient-to-br from-blue-700 via-blue-600 to-blue-800 flex flex-col justify-between gap-5">
             <div>
               <div className="flex items-center justify-between gap-2 mb-2">
                 <span className="px-3 py-1 rounded-lg bg-black/30 text-xs font-black tracking-widest uppercase">

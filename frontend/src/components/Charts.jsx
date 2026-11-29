@@ -11,7 +11,7 @@ export function AttendanceBarChart({ data = [] }) {
     <div className="w-full">
       <div className="flex items-center justify-end gap-4 mb-3 text-xs font-medium text-zinc-600">
         <span className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm bg-zinc-900 inline-block" />
+          <span className="w-2.5 h-2.5 rounded-sm bg-zinc-900 dark:bg-zinc-200 inline-block" />
           Present
         </span>
         <span className="flex items-center gap-1.5">
@@ -33,7 +33,7 @@ export function AttendanceBarChart({ data = [] }) {
             >
               <div className="w-full flex items-end justify-center gap-1 h-32">
                 <div
-                  className="w-2.5 sm:w-3 bg-zinc-900 rounded-t-sm transition-all duration-300 group-hover:bg-zinc-700"
+                  className="w-2.5 sm:w-3 bg-zinc-900 dark:bg-zinc-200 rounded-t-sm transition-all duration-300 group-hover:bg-zinc-700 dark:group-hover:bg-white"
                   style={{ height: `${Math.max(pHeight, p > 0 ? 6 : 0)}%` }}
                 />
                 <div

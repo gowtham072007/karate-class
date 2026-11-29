@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
@@ -12,7 +13,85 @@
     font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
     background-color: #f8f9fa;
     color: #09090b;
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  html.dark body {
+    background-color: #09090b;
+    color: #f4f4f5;
+  }
+}
+
+/* Dark Mode Surface & Text Harmony (preserving printable docs & Kumite Red/Blue corners) */
+html.dark .bg-white:not(#printable-receipt):not(#printable-receipt *):not(#printable-scorecard):not(#printable-scorecard *):not(.kumite-corner):not(.kumite-corner *) {
+  background-color: #18181b;
+}
+html.dark .bg-white\/95:not(.kumite-corner) {
+  background-color: rgba(15, 15, 18, 0.95);
+}
+html.dark .bg-zinc-50:not(#printable-receipt):not(#printable-receipt *):not(#printable-scorecard):not(#printable-scorecard *):not(.kumite-corner):not(.kumite-corner *) {
+  background-color: #121216;
+}
+html.dark .bg-zinc-100:not(#printable-receipt):not(#printable-receipt *):not(#printable-scorecard):not(#printable-scorecard *):not(.kumite-corner):not(.kumite-corner *) {
+  background-color: #27272a;
+}
+html.dark .bg-zinc-200\/70,
+html.dark .bg-zinc-200\/75 {
+  background-color: #27272a;
+}
+html.dark .border-zinc-200:not(#printable-receipt *):not(#printable-scorecard *) {
+  border-color: #27272a;
+}
+html.dark .border-zinc-300:not(#printable-receipt *):not(#printable-scorecard *) {
+  border-color: #3f3f46;
+}
+html.dark .border-zinc-100:not(#printable-receipt *):not(#printable-scorecard *) {
+  border-color: #27272a;
+}
+html.dark .divide-zinc-100:not(#printable-receipt *):not(#printable-scorecard *) > :not(:last-child) {
+  border-color: #27272a;
+}
+html.dark .text-zinc-950:not(#printable-receipt):not(#printable-receipt *):not(#printable-scorecard):not(#printable-scorecard *):not(.kumite-corner):not(.kumite-corner *) {
+  color: #fafafa;
+}
+html.dark .text-zinc-900:not(#printable-receipt *):not(#printable-scorecard *):not(.kumite-corner *) {
+  color: #f4f4f5;
+}
+html.dark .text-zinc-800:not(#printable-receipt *):not(#printable-scorecard *):not(.kumite-corner *) {
+  color: #e4e4e7;
+}
+html.dark .text-zinc-700:not(#printable-receipt *):not(#printable-scorecard *):not(.kumite-corner *) {
+  color: #d4d4d8;
+}
+html.dark .text-zinc-600:not(#printable-receipt *):not(#printable-scorecard *):not(.kumite-corner *) {
+  color: #a1a1aa;
+}
+html.dark .text-zinc-500:not(#printable-receipt *):not(#printable-scorecard *):not(.kumite-corner *) {
+  color: #a1a1aa;
+}
+html.dark .hover\:bg-zinc-50:hover:not(#printable-receipt *):not(#printable-scorecard *) {
+  background-color: #222227;
+}
+html.dark .hover\:bg-zinc-100:hover {
+  background-color: #27272a;
+}
+html.dark .hover\:bg-zinc-200:hover {
+  background-color: #3f3f46;
+}
+html.dark input:not([type="checkbox"]):not([type="radio"]):not(#printable-receipt *):not(#printable-scorecard *):not(.kumite-corner *),
+html.dark select:not(.kumite-corner *),
+html.dark textarea {
+  background-color: #09090b;
+  color: #fafafa;
+  border-color: #3f3f46;
+}
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #71717a;
 }
 
 @keyframes fadeSlideUp {

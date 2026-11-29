@@ -13,6 +13,8 @@ import {
   Maximize2,
   Settings,
   Shield,
+  Sun,
+  Moon,
 } from "lucide-react";
 import { api } from "./api";
 import ToastContainer from "./components/Toast";
@@ -49,6 +51,23 @@ export default function App() {
   const [fullscreenRulesOpen, setFullscreenRulesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toasts, setToasts] = useState([]);
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem("karate_theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+
+  useEffect(() => {
+    const isDark = theme === "dark";
+    document.documentElement.classList.toggle("dark", isDark);
+    try {
+      localStorage.setItem("karate_theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   const notify = useCallback((message, type = "success") => {
     const id = Date.now() + Math.random();
@@ -100,7 +119,7 @@ export default function App() {
   const academyName = settings.academy_name || "Karate Academy";
 
   return (
-    <div className="min-h-screen flex bg-zinc-50 text-zinc-950">
+    <div className="min-h-screen flex bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100 transition-colors">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
@@ -164,6 +183,33 @@ export default function App() {
 
         {/* Bottom Quick Actions */}
         <div className="p-3 border-t border-zinc-800 space-y-2">
+          {/* Theme Switcher */}
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800">
+            <button
+              type="button"
+              onClick={() => setTheme("light")}
+              className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                theme === "light"
+                  ? "bg-white text-zinc-950 shadow-xs"
+                  : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5" />
+              Light
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme("dark")}
+              className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                theme === "dark"
+                  ? "bg-red-600 text-white shadow-xs"
+                  : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              <Moon className="w-3.5 h-3.5" />
+              Dark
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => setFullscreenRulesOpen(true)}
@@ -204,7 +250,26 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5">
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-zinc-100 text-zinc-700 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+              title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+              aria-label="Toggle theme"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-700 text-xs font-bold transition-colors cursor-pointer"
+            >
+              {theme === "dark" ? (
+                <>
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="hidden sm:inline">Light</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="w-3.5 h-3.5 text-zinc-700" />
+                  <span className="hidden sm:inline">Dark</span>
+                </>
+              )}
+            </button>
+            <span className="hidden md:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-zinc-100 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 text-xs font-bold">
               <span className="w-2 h-2 rounded-full bg-red-600" />
               Direct Dojo Control
             </span>
