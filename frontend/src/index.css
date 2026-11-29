@@ -124,6 +124,21 @@ html.dark textarea::placeholder {
   animation: scalePop 0.18s ease-out;
 }
 
+@keyframes dojoMist {
+  0%, 100% {
+    opacity: 0.35;
+    transform: translateX(-1.5%) scale(1.02);
+  }
+  50% {
+    opacity: 0.55;
+    transform: translateX(1.5%) scale(1.04);
+  }
+}
+
+.animate-dojo-mist {
+  animation: dojoMist 12s ease-in-out infinite;
+}
+
 /* Custom sleek scrollbar */
 ::-webkit-scrollbar {
   width: 7px;
