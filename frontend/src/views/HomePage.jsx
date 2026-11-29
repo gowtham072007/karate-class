@@ -19,7 +19,6 @@ import {
   Layers,
 } from "lucide-react";
 import { api } from "../api";
-import InteractiveDojoArena from "../components/InteractiveDojoArena";
 import { formatTime12h, WEEKDAYS } from "../utils/format";
 
 const NAV_LINKS = [
@@ -319,15 +318,15 @@ export default function HomePage({ onNavigateLogin }) {
       >
         <div
           className="absolute inset-0 bg-cover bg-center bg-no-repeat scale-105"
-          style={{ backgroundImage: "url('/images/dojo-empty-bg.jpg')" }}
+          style={{ backgroundImage: "url('/images/dojo-login-bg.jpg')" }}
           aria-hidden="true"
         />
         <div
-          className="absolute inset-0 bg-gradient-to-b from-black/75 via-black/45 to-zinc-950"
+          className="absolute inset-0 bg-gradient-to-b from-black/80 via-black/50 to-zinc-950"
           aria-hidden="true"
         />
         <div
-          className="absolute inset-0 pointer-events-none animate-dojo-mist"
+          className="absolute inset-0 pointer-events-none"
           style={{
             background:
               "radial-gradient(circle at 50% 45%, rgba(220,38,38,0.22) 0%, rgba(0,0,0,0) 60%), radial-gradient(ellipse at 50% 95%, rgba(255,255,255,0.12) 0%, rgba(0,0,0,0) 60%)",
@@ -335,11 +334,8 @@ export default function HomePage({ onNavigateLogin }) {
           aria-hidden="true"
         />
 
-        {/* Interactive GSAP Articulated Karate Fighters */}
-        <InteractiveDojoArena leftAccent="red" rightAccent="red" />
-
-        <div className="pointer-events-none relative z-20 max-w-4xl mx-auto text-center">
-          <span className="pointer-events-auto inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-black/55 border border-red-500/40 text-red-400 text-xs font-extrabold uppercase tracking-[0.25em] mb-6 backdrop-blur-sm">
+        <div className="relative z-10 max-w-4xl mx-auto text-center">
+          <span className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-black/55 border border-red-500/40 text-red-400 text-xs font-extrabold uppercase tracking-[0.25em] mb-6 backdrop-blur-sm">
             Traditional Shotokan &amp; Sport Karate Dojo
           </span>
 
@@ -354,12 +350,12 @@ export default function HomePage({ onNavigateLogin }) {
             DISCIPLINE • STRENGTH • SELF DEFENCE
           </p>
 
-          <p className="mt-6 text-sm sm:text-base md:text-lg text-zinc-200 max-w-2xl mx-auto leading-relaxed font-medium drop-shadow">
+          <p className="mt-6 text-sm sm:text-base md:text-lg text-zinc-200 max-w-2xl mx-auto leading-relaxed font-medium">
             {academy.academy_subtitle ||
               "Forge unshakable discipline, physical power, and sharp martial technique through structured Kihon, Kata, and Kumite training for all ages."}
           </p>
 
-          <div className="pointer-events-auto mt-8 flex flex-wrap items-center justify-center gap-3">
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
             <a
               href="#programs"
               onClick={(e) => {
