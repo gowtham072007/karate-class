@@ -1,6 +1,6 @@
-# Kuroobi Karate Academy — Management System
+# Karate Academy — Management System
 
-A complete, single-member, no-login Karate Academy Management System built with **FastAPI**, **SQLite**, **React**, **Tailwind CSS**, **jsPDF**, and **openpyxl**.
+A complete, single-member, no-login Karate Academy Management System built with **FastAPI**, **SQLite**, **React**, **Tailwind CSS**, **jsPDF**, and **openpyxl**. Starts with a clean, empty database containing only records entered by the member.
 
 ## Key Features
 - **No Login / Single Dashboard**: Opens directly into one unified management dashboard controlled by a single member.
@@ -17,7 +17,7 @@ A complete, single-member, no-login Karate Academy Management System built with 
 1. Click the Render Blueprint deploy link:
    `https://render.com/deploy?repo=https://github.com/gowtham072007/karate-class`
 2. Or in the [Render Dashboard](https://dashboard.render.com/), choose **New + → Blueprint** (or **Web Service**), connect `gowtham072007/karate-class`, and Render will automatically detect `render.yaml` and `Dockerfile`.
-   > **Note on SQLite persistence:** Render's Free plan uses an ephemeral filesystem (restarts reset SQLite data back to initial seed data). For permanent cloud persistence across deploys, upgrade the Render service to a paid plan with a Persistent Disk mounted at `/app/data` (or set `KARATE_DB_PATH`).
+   > **Note on SQLite persistence:** Render's Free plan uses an ephemeral filesystem, so SQLite data resets to an empty database when the container redeploys or spins down. For permanent cloud persistence across restarts, attach a Render Persistent Disk mounted at `/app/data` on a paid plan (or point `KARATE_DB_PATH` to a persistent path).
 
 ## Quick Start (Local)
 

@@ -59,8 +59,8 @@ export default function TimetableView({ batches, notify, onDataChanged }) {
       start_time: "17:30",
       end_time: "18:45",
       batch_id: batches[0] ? String(batches[0].id) : "",
-      instructor: "Sensei Arjun Menon",
-      session_focus: "Kihon & Kata Practice",
+      instructor: "",
+      session_focus: "",
       room: "Main Dojo Hall",
     });
     setFormOpen(true);
@@ -156,7 +156,7 @@ export default function TimetableView({ batches, notify, onDataChanged }) {
 
         {data.today_classes.length === 0 ? (
           <p className="text-sm text-zinc-400 py-3">
-            No classes scheduled for {data.today_weekday}.
+            No Data Available
           </p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -243,8 +243,8 @@ export default function TimetableView({ batches, notify, onDataChanged }) {
                 </tr>
               ) : data.schedules.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-zinc-500">
-                    No schedules found.
+                  <td colSpan={7} className="py-10 text-center text-zinc-500 font-medium">
+                    No Data Available
                   </td>
                 </tr>
               ) : (
@@ -382,7 +382,7 @@ export default function TimetableView({ batches, notify, onDataChanged }) {
                 required
                 value={form.instructor}
                 onChange={(e) => setForm({ ...form, instructor: e.target.value })}
-                placeholder="e.g. Sensei Kenji"
+                placeholder="Instructor name"
                 className="w-full px-3 py-2 rounded-xl border border-zinc-300 text-sm focus:outline-none focus:ring-2 focus:ring-red-600"
               />
             </div>

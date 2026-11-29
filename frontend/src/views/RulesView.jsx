@@ -153,7 +153,7 @@ export default function RulesView({
         <div className="rounded-2xl bg-white border border-zinc-200 p-12 text-center">
           <ScrollText className="w-10 h-10 text-zinc-300 mx-auto mb-2" />
           <p className="text-sm font-semibold text-zinc-600">
-            No academy rules configured yet.
+            No Data Available
           </p>
         </div>
       ) : (

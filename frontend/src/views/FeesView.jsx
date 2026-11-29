@@ -382,8 +382,8 @@ export default function FeesView({ batches, currency = "₹", notify, onDataChan
                   </tr>
                 ) : monthlyData.records.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-zinc-500">
-                      No matching student records.
+                    <td colSpan={7} className="py-10 text-center text-zinc-500 font-medium">
+                      No Data Available
                     </td>
                   </tr>
                 ) : (
@@ -486,8 +486,8 @@ export default function FeesView({ batches, currency = "₹", notify, onDataChan
                   </tr>
                 ) : payments.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-10 text-center text-zinc-500">
-                      No payment records found.
+                    <td colSpan={8} className="py-10 text-center text-zinc-500 font-medium">
+                      No Data Available
                     </td>
                   </tr>
                 ) : (

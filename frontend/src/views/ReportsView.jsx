@@ -93,7 +93,7 @@ export default function ReportsView({ batches, notify }) {
     });
 
     const academyName = sanitizeForPdf(
-      report.academy?.academy_name || "KUROOBI KARATE ACADEMY"
+      report.academy?.academy_name || "Karate Academy"
     );
     const pageWidth = doc.internal.pageSize.getWidth();
 
@@ -351,9 +351,9 @@ export default function ReportsView({ batches, notify }) {
                 <tr>
                   <td
                     colSpan={Math.max(report?.columns?.length || 1, 1)}
-                    className="py-10 text-center text-zinc-500"
+                    className="py-10 text-center text-zinc-500 font-medium"
                   >
-                    No data available for selected filters.
+                    No Data Available
                   </td>
                 </tr>
               ) : (

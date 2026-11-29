@@ -15,7 +15,7 @@ export default function SettingsModal({ open, onClose, settings, onSaved, notify
   useEffect(() => {
     if (open && settings) {
       setForm({
-        academy_name: settings.academy_name || "KUROOBI KARATE ACADEMY",
+        academy_name: settings.academy_name || "Karate Academy",
         academy_subtitle: settings.academy_subtitle || "",
         academy_phone: settings.academy_phone || "",
         academy_address: settings.academy_address || "",

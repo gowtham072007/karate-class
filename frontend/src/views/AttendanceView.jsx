@@ -320,8 +320,8 @@ export default function AttendanceView({ batches, notify, onDataChanged }) {
                     </tr>
                   ) : dailyData.records.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-10 text-center text-zinc-500">
-                        No students found.
+                      <td colSpan={5} className="py-10 text-center text-zinc-500 font-medium">
+                        No Data Available
                       </td>
                     </tr>
                   ) : (
@@ -445,8 +445,8 @@ export default function AttendanceView({ batches, notify, onDataChanged }) {
                     </tr>
                   ) : monthlyData.records.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-zinc-500">
-                        No records found for this month.
+                      <td colSpan={7} className="py-10 text-center text-zinc-500 font-medium">
+                        No Data Available
                       </td>
                     </tr>
                   ) : (

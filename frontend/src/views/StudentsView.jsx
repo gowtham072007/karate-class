@@ -335,8 +335,8 @@ export default function StudentsView({ batches, onRefreshBatches, currency = "â‚
                 </tr>
               ) : students.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-zinc-500">
-                    No students match your filters.
+                  <td colSpan={9} className="py-10 text-center text-zinc-500 font-medium">
+                    No Data Available
                   </td>
                 </tr>
               ) : (
@@ -484,7 +484,7 @@ export default function StudentsView({ batches, onRefreshBatches, currency = "â‚
                 required
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                placeholder="+91 9876543210"
+                placeholder="Enter phone number"
                 className="w-full px-3 py-2 rounded-xl border border-zinc-300 text-sm focus:outline-none focus:ring-2 focus:ring-red-600"
               />
             </div>
@@ -689,7 +689,9 @@ export default function StudentsView({ batches, onRefreshBatches, currency = "â‚
                 Fee Payment History ({detailData.payments.length})
               </h5>
               {detailData.payments.length === 0 ? (
-                <p className="text-xs text-zinc-500">No fee payments recorded yet.</p>
+                <p className="text-xs text-zinc-500 py-3 text-center border border-zinc-200 rounded-xl">
+                  No Data Available
+                </p>
               ) : (
                 <div className="border border-zinc-200 rounded-xl overflow-hidden">
                   <table className="w-full text-xs text-left">
@@ -792,7 +794,12 @@ export default function StudentsView({ batches, onRefreshBatches, currency = "â‚
         </form>
 
         <div className="space-y-2">
-          {batches.map((b) => (
+          {batches.length === 0 ? (
+            <p className="text-xs text-zinc-500 py-4 text-center border border-zinc-200 rounded-xl">
+              No Data Available
+            </p>
+          ) : (
+            batches.map((b) => (
             <div
               key={b.id}
               className="flex items-center justify-between p-3 rounded-xl border border-zinc-200 bg-white"
@@ -828,7 +835,7 @@ export default function StudentsView({ batches, onRefreshBatches, currency = "â‚
                 </button>
               </div>
             </div>
-          ))}
+          )))}
         </div>
       </Modal>
 

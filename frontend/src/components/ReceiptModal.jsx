@@ -30,11 +30,13 @@ export default function ReceiptModal({ open, onClose, receipt }) {
             </div>
             <div>
               <h2 className="text-xl font-black tracking-tight uppercase text-zinc-950">
-                {academy.academy_name || "KUROOBI KARATE ACADEMY"}
+                {academy.academy_name || "Karate Academy"}
               </h2>
-              <p className="text-xs text-zinc-600 font-medium">
-                {academy.academy_subtitle || "Shotokan Traditional & Sport Karate Dojo"}
-              </p>
+              {academy.academy_subtitle && (
+                <p className="text-xs text-zinc-600 font-medium">
+                  {academy.academy_subtitle}
+                </p>
+              )}
               <p className="text-xs text-zinc-500 mt-0.5">
                 {academy.academy_address} {academy.academy_phone ? `• ${academy.academy_phone}` : ""}
               </p>

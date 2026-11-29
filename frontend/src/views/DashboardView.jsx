@@ -218,7 +218,7 @@ export default function DashboardView({
             <div className="flex-1 flex flex-col items-center justify-center py-8 text-center text-zinc-400">
               <CalendarClock className="w-10 h-10 mb-2 text-zinc-300" />
               <p className="text-sm font-medium text-zinc-600">
-                No classes scheduled for today
+                No Data Available
               </p>
               <button
                 type="button"
@@ -293,7 +293,7 @@ export default function DashboardView({
 
           {rules.length === 0 ? (
             <div className="flex-1 flex items-center justify-center py-8 text-zinc-400 text-sm">
-              No active rules configured. Click &quot;Edit Rules&quot; to add dojo rules.
+              No Data Available
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -340,23 +340,27 @@ export default function DashboardView({
           </button>
         </div>
 
-        {(data?.recent_payments || []).length === 0 ? (
-          <p className="text-sm text-zinc-500 py-4">No payments recorded yet.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead>
-                <tr className="border-b border-zinc-200 text-xs uppercase text-zinc-500">
-                  <th className="py-2.5 px-3 font-semibold">Receipt #</th>
-                  <th className="py-2.5 px-3 font-semibold">Student</th>
-                  <th className="py-2.5 px-3 font-semibold">Batch</th>
-                  <th className="py-2.5 px-3 font-semibold">Month</th>
-                  <th className="py-2.5 px-3 font-semibold">Method</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Amount</th>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead>
+              <tr className="border-b border-zinc-200 text-xs uppercase text-zinc-500">
+                <th className="py-2.5 px-3 font-semibold">Receipt #</th>
+                <th className="py-2.5 px-3 font-semibold">Student</th>
+                <th className="py-2.5 px-3 font-semibold">Batch</th>
+                <th className="py-2.5 px-3 font-semibold">Month</th>
+                <th className="py-2.5 px-3 font-semibold">Method</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Amount</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100">
+              {(data?.recent_payments || []).length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-zinc-500 font-medium">
+                    No Data Available
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-100">
-                {data.recent_payments.map((p) => (
+              ) : (
+                data.recent_payments.map((p) => (
                   <tr key={p.id} className="hover:bg-zinc-50">
                     <td className="py-2.5 px-3 font-mono text-xs font-bold text-zinc-900">
                       {p.receipt_no}
@@ -378,11 +382,11 @@ export default function DashboardView({
                       {formatCurrency(p.amount_paid, currency)}
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

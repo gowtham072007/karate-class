@@ -94,7 +94,7 @@ export default function App() {
   };
 
   const currency = settings.currency_symbol || "₹";
-  const academyName = settings.academy_name || "KUROOBI KARATE ACADEMY";
+  const academyName = settings.academy_name || "Karate Academy";
 
   return (
     <div className="min-h-screen flex bg-zinc-50 text-zinc-950">

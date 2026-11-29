@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Minimize2, ShieldAlert, ChevronLeft, ChevronRight, Play, Pause } from "lucide-react";
 
-export default function FullScreenRules({ open, onClose, rules = [], academyName = "KUROOBI KARATE ACADEMY" }) {
+export default function FullScreenRules({ open, onClose, rules = [], academyName = "Karate Academy" }) {
   const [fontSize, setFontSize] = useState("lg"); // md | lg | xl
   const [mode, setMode] = useState("grid"); // grid | spotlight
   const [spotIdx, setSpotIdx] = useState(0);
@@ -138,7 +138,7 @@ export default function FullScreenRules({ open, onClose, rules = [], academyName
       <main className="flex-1 overflow-y-auto px-6 md:px-12 py-8">
         {activeRules.length === 0 ? (
           <div className="h-full flex items-center justify-center text-2xl text-zinc-400 font-semibold">
-            No active dojo rules to display.
+            No Data Available
           </div>
         ) : mode === "grid" ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 max-w-7xl mx-auto">
