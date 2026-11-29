@@ -94,3 +94,67 @@ class ClassRuleCreate(BaseModel):
 
 class ClassRuleUpdate(ClassRuleCreate):
     pass
+
+
+class ScorecardConfigUpdate(BaseModel):
+    kata_scoring_method: Literal[
+        "drop_high_low_sum", "drop_high_low_avg", "all_sum", "all_avg"
+    ] = "drop_high_low_sum"
+    kata_min_score: float = Field(0.0, ge=0.0, le=10.0)
+    kata_max_score: float = Field(10.0, gt=0.0, le=100.0)
+    kumite_default_duration: int = Field(120, ge=15, le=1800)
+    kumite_mercy_spread: int = Field(8, ge=0, le=50)
+    kumite_max_penalties: int = Field(4, ge=1, le=10)
+    kumite_use_senshu: bool = True
+
+
+class KataScoreCreate(BaseModel):
+    student_id: int
+    competition_name: str = Field(..., min_length=1, max_length=140)
+    kata_name: str = Field("", max_length=120)
+    age_category: str = Field(..., min_length=1, max_length=80)
+    belt_category: str = Field(..., min_length=1, max_length=80)
+    round_number: str = Field(..., min_length=1, max_length=40)
+    judge1: float = Field(..., ge=0.0, le=100.0)
+    judge2: float = Field(..., ge=0.0, le=100.0)
+    judge3: float = Field(..., ge=0.0, le=100.0)
+    judge4: float = Field(..., ge=0.0, le=100.0)
+    judge5: float = Field(..., ge=0.0, le=100.0)
+    scoring_method: Literal[
+        "drop_high_low_sum", "drop_high_low_avg", "all_sum", "all_avg"
+    ] = "drop_high_low_sum"
+    notes: str = Field("", max_length=300)
+    event_date: str = Field(..., min_length=8, max_length=20)
+
+
+class KataScoreUpdate(KataScoreCreate):
+    pass
+
+
+class KumiteMatchCreate(BaseModel):
+    competition_name: str = Field(..., min_length=1, max_length=140)
+    category: str = Field("", max_length=100)
+    round_number: str = Field(..., min_length=1, max_length=40)
+    red_student_id: int
+    blue_student_id: int
+    red_score: int = Field(0, ge=0)
+    blue_score: int = Field(0, ge=0)
+    red_yuko: int = Field(0, ge=0)
+    red_wazaari: int = Field(0, ge=0)
+    red_ippon: int = Field(0, ge=0)
+    blue_yuko: int = Field(0, ge=0)
+    blue_wazaari: int = Field(0, ge=0)
+    blue_ippon: int = Field(0, ge=0)
+    red_penalties: int = Field(0, ge=0)
+    blue_penalties: int = Field(0, ge=0)
+    senshu: Literal["None", "Red", "Blue"] = "None"
+    duration_seconds: int = Field(120, ge=1)
+    elapsed_seconds: int = Field(0, ge=0)
+    winner_corner: Literal["Red", "Blue", "Draw"] = "Draw"
+    win_reason: str = Field("Points", max_length=80)
+    match_date: str = Field(..., min_length=8, max_length=20)
+    notes: str = Field("", max_length=300)
+
+
+class KumiteMatchUpdate(KumiteMatchCreate):
+    pass

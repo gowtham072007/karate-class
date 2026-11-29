@@ -107,6 +107,55 @@ def init_db() -> None:
                 is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
+
+            CREATE TABLE IF NOT EXISTS kata_scores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                competition_name TEXT NOT NULL,
+                kata_name TEXT NOT NULL DEFAULT '',
+                age_category TEXT NOT NULL,
+                belt_category TEXT NOT NULL,
+                round_number TEXT NOT NULL,
+                judge1 REAL NOT NULL,
+                judge2 REAL NOT NULL,
+                judge3 REAL NOT NULL,
+                judge4 REAL NOT NULL,
+                judge5 REAL NOT NULL,
+                highest_score REAL NOT NULL,
+                lowest_score REAL NOT NULL,
+                final_score REAL NOT NULL,
+                scoring_method TEXT NOT NULL DEFAULT 'drop_high_low_sum',
+                notes TEXT NOT NULL DEFAULT '',
+                event_date TEXT NOT NULL DEFAULT (date('now')),
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS kumite_matches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                competition_name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT '',
+                round_number TEXT NOT NULL,
+                red_student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                blue_student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                red_score INTEGER NOT NULL DEFAULT 0,
+                blue_score INTEGER NOT NULL DEFAULT 0,
+                red_yuko INTEGER NOT NULL DEFAULT 0,
+                red_wazaari INTEGER NOT NULL DEFAULT 0,
+                red_ippon INTEGER NOT NULL DEFAULT 0,
+                blue_yuko INTEGER NOT NULL DEFAULT 0,
+                blue_wazaari INTEGER NOT NULL DEFAULT 0,
+                blue_ippon INTEGER NOT NULL DEFAULT 0,
+                red_penalties INTEGER NOT NULL DEFAULT 0,
+                blue_penalties INTEGER NOT NULL DEFAULT 0,
+                senshu TEXT NOT NULL DEFAULT 'None' CHECK (senshu IN ('None', 'Red', 'Blue')),
+                duration_seconds INTEGER NOT NULL DEFAULT 120,
+                elapsed_seconds INTEGER NOT NULL DEFAULT 0,
+                winner_corner TEXT NOT NULL DEFAULT 'Draw' CHECK (winner_corner IN ('Red', 'Blue', 'Draw')),
+                win_reason TEXT NOT NULL DEFAULT 'Points',
+                match_date TEXT NOT NULL DEFAULT (date('now')),
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
             """
         )
 
@@ -117,6 +166,13 @@ def init_db() -> None:
             ("academy_phone", ""),
             ("academy_address", ""),
             ("currency_symbol", "₹"),
+            ("kata_scoring_method", "drop_high_low_sum"),
+            ("kata_min_score", "0.0"),
+            ("kata_max_score", "10.0"),
+            ("kumite_default_duration", "120"),
+            ("kumite_mercy_spread", "8"),
+            ("kumite_max_penalties", "4"),
+            ("kumite_use_senshu", "1"),
         ]
         conn.executemany(
             "INSERT OR IGNORE INTO academy_settings (key, value) VALUES (?, ?)",

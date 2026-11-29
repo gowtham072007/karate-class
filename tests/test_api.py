@@ -13,6 +13,10 @@ from backend.models import (  # noqa: E402
     BatchCreate,
     ClassRuleCreate,
     FeePaymentCreate,
+    KataScoreCreate,
+    KataScoreUpdate,
+    KumiteMatchCreate,
+    ScorecardConfigUpdate,
     StudentCreate,
     StudentFeeSet,
     StudentUpdate,
@@ -44,6 +48,9 @@ def test_starts_completely_empty_with_zero_counts():
     assert api.list_rules() == []
     assert api.list_timetable(weekday=None, batch_id=None)["schedules"] == []
     assert api.list_fee_payments(month=None, batch_id=None, payment_method=None, search=None) == []
+    assert api.list_kata_scores(student_id=None, competition=None, age_category=None, belt_category=None, search=None) == []
+    assert api.list_kumite_matches(student_id=None, competition=None, winner_corner=None, search=None) == []
+    assert api.get_scorecard_reports(student_id=None, competition=None, search=None)["competition_results"] == []
 
     for rtype in [
         "daily-attendance",
@@ -182,6 +189,169 @@ def test_full_crud_on_real_user_entered_data():
 
     dash_after = api.get_dashboard()
     assert dash_after["stats"]["total_students"] == 0
+
+
+def test_kata_and_kumite_scorecard_and_reports():
+    cfg = api.update_scorecard_config(
+        ScorecardConfigUpdate(
+            kata_scoring_method="drop_high_low_sum",
+            kata_min_score=0.0,
+            kata_max_score=10.0,
+            kumite_default_duration=120,
+            kumite_mercy_spread=8,
+            kumite_max_penalties=4,
+            kumite_use_senshu=True,
+        )
+    )
+    assert cfg["kata_scoring_method"] == "drop_high_low_sum"
+
+    s1 = api.create_student(
+        StudentCreate(
+            student_code="KRT-101",
+            name="Riya Sen",
+            age=15,
+            gender="Female",
+            phone="9000022221",
+            address="",
+            joining_date="2026-11-01",
+            batch_id=None,
+            belt_rank="Brown Belt",
+            monthly_fee=1500,
+            status="Active",
+            notes="",
+        )
+    )
+    s2 = api.create_student(
+        StudentCreate(
+            student_code="KRT-102",
+            name="Dev Patel",
+            age=15,
+            gender="Male",
+            phone="9000022222",
+            address="",
+            joining_date="2026-11-01",
+            batch_id=None,
+            belt_rank="Brown Belt",
+            monthly_fee=1500,
+            status="Active",
+            notes="",
+        )
+    )
+
+    # Kata scoring: drop 7.2 (low) and 8.9 (high) => 7.8 + 8.1 + 8.3 = 24.20
+    k1 = api.create_kata_score(
+        KataScoreCreate(
+            student_id=s1["id"],
+            competition_name="State Championship",
+            kata_name="Bassai Dai",
+            age_category="Cadet (14-15)",
+            belt_category="Brown Belt",
+            round_number="Final",
+            judge1=7.2,
+            judge2=8.1,
+            judge3=8.9,
+            judge4=7.8,
+            judge5=8.3,
+            scoring_method="drop_high_low_sum",
+            notes="",
+            event_date="2026-11-29",
+        )
+    )
+    assert k1["highest_score"] == 8.9
+    assert k1["lowest_score"] == 7.2
+    assert k1["final_score"] == 24.2
+
+    k2 = api.create_kata_score(
+        KataScoreCreate(
+            student_id=s2["id"],
+            competition_name="State Championship",
+            kata_name="Kanku Dai",
+            age_category="Cadet (14-15)",
+            belt_category="Brown Belt",
+            round_number="Final",
+            judge1=7.0,
+            judge2=7.5,
+            judge3=8.0,
+            judge4=7.6,
+            judge5=7.7,
+            scoring_method="drop_high_low_sum",
+            notes="",
+            event_date="2026-11-29",
+        )
+    )
+    assert k2["final_score"] == 22.8
+
+    # Update k2 to all_avg: (7.0+7.5+8.0+7.6+7.7)/5 = 7.56
+    k2_upd = api.update_kata_score(
+        k2["id"],
+        KataScoreUpdate(
+            student_id=s2["id"],
+            competition_name="State Championship",
+            kata_name="Kanku Dai",
+            age_category="Cadet (14-15)",
+            belt_category="Brown Belt",
+            round_number="Final",
+            judge1=7.0,
+            judge2=7.5,
+            judge3=8.0,
+            judge4=7.6,
+            judge5=7.7,
+            scoring_method="all_avg",
+            notes="",
+            event_date="2026-11-29",
+        ),
+    )
+    assert k2_upd["final_score"] == 7.56
+
+    # Kumite Match
+    km = api.create_kumite_match(
+        KumiteMatchCreate(
+            competition_name="State Championship",
+            category="Cadet -55kg",
+            round_number="Final",
+            red_student_id=s1["id"],
+            blue_student_id=s2["id"],
+            red_score=5,
+            blue_score=3,
+            red_yuko=2,
+            red_wazaari=0,
+            red_ippon=1,
+            blue_yuko=1,
+            blue_wazaari=1,
+            blue_ippon=0,
+            red_penalties=1,
+            blue_penalties=2,
+            senshu="Red",
+            duration_seconds=120,
+            elapsed_seconds=120,
+            winner_corner="Red",
+            win_reason="Points (Full Time)",
+            match_date="2026-11-29",
+            notes="",
+        )
+    )
+    assert km["red_score"] == 5
+    assert km["winner_corner"] == "Red"
+
+    # Scorecard Reports check (Winner & Runner-up)
+    rep = api.get_scorecard_reports(student_id=None, competition="State Championship", search=None)
+    assert len(rep["kata_history"]) == 2
+    assert len(rep["kumite_history"]) == 1
+    assert len(rep["competition_results"]) == 2
+    kata_comp = [c for c in rep["competition_results"] if c["discipline"] == "Kata"][0]
+    assert "Riya Sen" in kata_comp["winner_name"]
+    assert "Dev Patel" in kata_comp["runner_up_name"]
+
+    kumite_comp = [c for c in rep["competition_results"] if c["discipline"] == "Kumite"][0]
+    assert "Riya Sen" in kumite_comp["winner_name"]
+    assert "Dev Patel" in kumite_comp["runner_up_name"]
+
+    # Clean up
+    api.delete_kata_score(k1["id"])
+    api.delete_kata_score(k2["id"])
+    api.delete_kumite_match(km["id"])
+    api.delete_student(s1["id"])
+    api.delete_student(s2["id"])
 
 
 def test_frontend_dist_exists():

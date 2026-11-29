@@ -99,4 +99,28 @@ export const api = {
   getReport: (type, params) => request(`/reports/${type}${buildQuery(params)}`),
   getReportExcelUrl: (type, params) =>
     `${API_BASE}/reports/${type}/excel${buildQuery(params)}`,
+
+  // Scorecard (Kata & Kumite)
+  getScorecardConfig: () => request("/scorecard/config"),
+  updateScorecardConfig: (data) =>
+    request("/scorecard/config", { method: "PUT", body: JSON.stringify(data) }),
+
+  getKataScores: (params) => request(`/scorecard/kata${buildQuery(params)}`),
+  createKataScore: (data) =>
+    request("/scorecard/kata", { method: "POST", body: JSON.stringify(data) }),
+  updateKataScore: (id, data) =>
+    request(`/scorecard/kata/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteKataScore: (id) =>
+    request(`/scorecard/kata/${id}`, { method: "DELETE" }),
+
+  getKumiteMatches: (params) => request(`/scorecard/kumite${buildQuery(params)}`),
+  createKumiteMatch: (data) =>
+    request("/scorecard/kumite", { method: "POST", body: JSON.stringify(data) }),
+  updateKumiteMatch: (id, data) =>
+    request(`/scorecard/kumite/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteKumiteMatch: (id) =>
+    request(`/scorecard/kumite/${id}`, { method: "DELETE" }),
+
+  getScorecardReports: (params) =>
+    request(`/scorecard/reports${buildQuery(params)}`),
 };

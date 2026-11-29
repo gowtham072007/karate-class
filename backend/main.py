@@ -18,6 +18,11 @@ from .models import (
     ClassRuleCreate,
     ClassRuleUpdate,
     FeePaymentCreate,
+    KataScoreCreate,
+    KataScoreUpdate,
+    KumiteMatchCreate,
+    KumiteMatchUpdate,
+    ScorecardConfigUpdate,
     StudentCreate,
     StudentFeeSet,
     StudentUpdate,
@@ -1536,6 +1541,579 @@ def export_report_excel(
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
+    finally:
+        conn.close()
+
+
+# ---------------- SCORECARD (KATA & KUMITE) ----------------
+def calculate_kata_metrics(judges: List[float], method: str) -> Dict[str, float]:
+    highest = max(judges)
+    lowest = min(judges)
+    sorted_scores = sorted(judges)
+    middle_three = sorted_scores[1:4]
+
+    if method == "drop_high_low_sum":
+        final = sum(middle_three)
+    elif method == "drop_high_low_avg":
+        final = sum(middle_three) / 3.0
+    elif method == "all_sum":
+        final = sum(judges)
+    elif method == "all_avg":
+        final = sum(judges) / 5.0
+    else:
+        final = sum(middle_three)
+
+    return {
+        "highest_score": round(highest, 2),
+        "lowest_score": round(lowest, 2),
+        "final_score": round(final, 2),
+    }
+
+
+def get_scorecard_config_dict(conn: sqlite3.Connection) -> Dict[str, Any]:
+    s = get_settings_map(conn)
+    return {
+        "kata_scoring_method": s.get("kata_scoring_method", "drop_high_low_sum"),
+        "kata_min_score": float(s.get("kata_min_score", "0.0")),
+        "kata_max_score": float(s.get("kata_max_score", "10.0")),
+        "kumite_default_duration": int(float(s.get("kumite_default_duration", "120"))),
+        "kumite_mercy_spread": int(float(s.get("kumite_mercy_spread", "8"))),
+        "kumite_max_penalties": int(float(s.get("kumite_max_penalties", "4"))),
+        "kumite_use_senshu": s.get("kumite_use_senshu", "1") == "1",
+    }
+
+
+@app.get("/api/scorecard/config")
+def get_scorecard_config() -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        return get_scorecard_config_dict(conn)
+    finally:
+        conn.close()
+
+
+@app.put("/api/scorecard/config")
+def update_scorecard_config(payload: ScorecardConfigUpdate) -> Dict[str, Any]:
+    if payload.kata_max_score <= payload.kata_min_score:
+        raise HTTPException(
+            status_code=400, detail="Maximum judge score must be greater than minimum score."
+        )
+    conn = get_connection()
+    try:
+        pairs = [
+            ("kata_scoring_method", payload.kata_scoring_method),
+            ("kata_min_score", str(payload.kata_min_score)),
+            ("kata_max_score", str(payload.kata_max_score)),
+            ("kumite_default_duration", str(payload.kumite_default_duration)),
+            ("kumite_mercy_spread", str(payload.kumite_mercy_spread)),
+            ("kumite_max_penalties", str(payload.kumite_max_penalties)),
+            ("kumite_use_senshu", "1" if payload.kumite_use_senshu else "0"),
+        ]
+        conn.executemany(
+            """
+            INSERT INTO academy_settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            pairs,
+        )
+        conn.commit()
+        return get_scorecard_config_dict(conn)
+    finally:
+        conn.close()
+
+
+def fetch_kata_row(conn: sqlite3.Connection, kata_id: int) -> Dict[str, Any]:
+    row = conn.execute(
+        """
+        SELECT k.*, s.name AS student_name, s.student_code, s.belt_rank AS student_belt,
+               COALESCE(b.name, 'Unassigned') AS batch_name
+        FROM kata_scores k
+        JOIN students s ON k.student_id = s.id
+        LEFT JOIN batches b ON s.batch_id = b.id
+        WHERE k.id = ?
+        """,
+        (kata_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Kata scorecard not found.")
+    return dict(row)
+
+
+@app.get("/api/scorecard/kata")
+def list_kata_scores(
+    student_id: Optional[int] = Query(None),
+    competition: Optional[str] = Query(None),
+    age_category: Optional[str] = Query(None),
+    belt_category: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    try:
+        query = """
+            SELECT k.*, s.name AS student_name, s.student_code, s.belt_rank AS student_belt,
+                   COALESCE(b.name, 'Unassigned') AS batch_name
+            FROM kata_scores k
+            JOIN students s ON k.student_id = s.id
+            LEFT JOIN batches b ON s.batch_id = b.id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+        if student_id is not None:
+            query += " AND k.student_id = ?"
+            params.append(student_id)
+        if competition:
+            query += " AND k.competition_name LIKE ?"
+            params.append(f"%{competition.strip()}%")
+        if age_category and age_category != "All":
+            query += " AND k.age_category = ?"
+            params.append(age_category)
+        if belt_category and belt_category != "All":
+            query += " AND k.belt_category = ?"
+            params.append(belt_category)
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (s.name LIKE ? OR s.student_code LIKE ? OR k.competition_name LIKE ? OR k.kata_name LIKE ?)"
+            params.extend([like, like, like, like])
+        query += " ORDER BY k.event_date DESC, k.id DESC"
+        return dict_rows(conn.execute(query, params).fetchall())
+    finally:
+        conn.close()
+
+
+@app.post("/api/scorecard/kata", status_code=201)
+def create_kata_score(payload: KataScoreCreate) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        stu = conn.execute("SELECT id FROM students WHERE id = ?", (payload.student_id,)).fetchone()
+        if not stu:
+            raise HTTPException(status_code=404, detail="Selected student not found.")
+
+        cfg = get_scorecard_config_dict(conn)
+        judges = [
+            round(float(payload.judge1), 2),
+            round(float(payload.judge2), 2),
+            round(float(payload.judge3), 2),
+            round(float(payload.judge4), 2),
+            round(float(payload.judge5), 2),
+        ]
+        for idx, j in enumerate(judges, start=1):
+            if j < cfg["kata_min_score"] or j > cfg["kata_max_score"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Judge {idx} score ({j}) must be between {cfg['kata_min_score']} and {cfg['kata_max_score']}.",
+                )
+
+        metrics = calculate_kata_metrics(judges, payload.scoring_method)
+        cur = conn.execute(
+            """
+            INSERT INTO kata_scores (
+                student_id, competition_name, kata_name, age_category, belt_category,
+                round_number, judge1, judge2, judge3, judge4, judge5,
+                highest_score, lowest_score, final_score, scoring_method, notes, event_date
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.student_id,
+                payload.competition_name.strip(),
+                payload.kata_name.strip(),
+                payload.age_category.strip(),
+                payload.belt_category.strip(),
+                payload.round_number.strip(),
+                judges[0],
+                judges[1],
+                judges[2],
+                judges[3],
+                judges[4],
+                metrics["highest_score"],
+                metrics["lowest_score"],
+                metrics["final_score"],
+                payload.scoring_method,
+                payload.notes.strip(),
+                payload.event_date,
+            ),
+        )
+        conn.commit()
+        return fetch_kata_row(conn, cur.lastrowid)
+    finally:
+        conn.close()
+
+
+@app.put("/api/scorecard/kata/{kata_id}")
+def update_kata_score(kata_id: int, payload: KataScoreUpdate) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        existing = conn.execute("SELECT id FROM kata_scores WHERE id = ?", (kata_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Kata scorecard not found.")
+
+        stu = conn.execute("SELECT id FROM students WHERE id = ?", (payload.student_id,)).fetchone()
+        if not stu:
+            raise HTTPException(status_code=404, detail="Selected student not found.")
+
+        cfg = get_scorecard_config_dict(conn)
+        judges = [
+            round(float(payload.judge1), 2),
+            round(float(payload.judge2), 2),
+            round(float(payload.judge3), 2),
+            round(float(payload.judge4), 2),
+            round(float(payload.judge5), 2),
+        ]
+        for idx, j in enumerate(judges, start=1):
+            if j < cfg["kata_min_score"] or j > cfg["kata_max_score"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Judge {idx} score ({j}) must be between {cfg['kata_min_score']} and {cfg['kata_max_score']}.",
+                )
+
+        metrics = calculate_kata_metrics(judges, payload.scoring_method)
+        conn.execute(
+            """
+            UPDATE kata_scores SET
+                student_id = ?, competition_name = ?, kata_name = ?, age_category = ?,
+                belt_category = ?, round_number = ?,
+                judge1 = ?, judge2 = ?, judge3 = ?, judge4 = ?, judge5 = ?,
+                highest_score = ?, lowest_score = ?, final_score = ?,
+                scoring_method = ?, notes = ?, event_date = ?
+            WHERE id = ?
+            """,
+            (
+                payload.student_id,
+                payload.competition_name.strip(),
+                payload.kata_name.strip(),
+                payload.age_category.strip(),
+                payload.belt_category.strip(),
+                payload.round_number.strip(),
+                judges[0],
+                judges[1],
+                judges[2],
+                judges[3],
+                judges[4],
+                metrics["highest_score"],
+                metrics["lowest_score"],
+                metrics["final_score"],
+                payload.scoring_method,
+                payload.notes.strip(),
+                payload.event_date,
+                kata_id,
+            ),
+        )
+        conn.commit()
+        return fetch_kata_row(conn, kata_id)
+    finally:
+        conn.close()
+
+
+@app.delete("/api/scorecard/kata/{kata_id}")
+def delete_kata_score(kata_id: int) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        cur = conn.execute("DELETE FROM kata_scores WHERE id = ?", (kata_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Kata scorecard not found.")
+        return {"message": "Kata scorecard deleted"}
+    finally:
+        conn.close()
+
+
+def fetch_kumite_row(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
+    row = conn.execute(
+        """
+        SELECT km.*,
+               rs.name AS red_student_name, rs.student_code AS red_student_code, rs.belt_rank AS red_belt,
+               bs.name AS blue_student_name, bs.student_code AS blue_student_code, bs.belt_rank AS blue_belt
+        FROM kumite_matches km
+        JOIN students rs ON km.red_student_id = rs.id
+        JOIN students bs ON km.blue_student_id = bs.id
+        WHERE km.id = ?
+        """,
+        (match_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Kumite match not found.")
+    return dict(row)
+
+
+@app.get("/api/scorecard/kumite")
+def list_kumite_matches(
+    student_id: Optional[int] = Query(None),
+    competition: Optional[str] = Query(None),
+    winner_corner: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    try:
+        query = """
+            SELECT km.*,
+                   rs.name AS red_student_name, rs.student_code AS red_student_code, rs.belt_rank AS red_belt,
+                   bs.name AS blue_student_name, bs.student_code AS blue_student_code, bs.belt_rank AS blue_belt
+            FROM kumite_matches km
+            JOIN students rs ON km.red_student_id = rs.id
+            JOIN students bs ON km.blue_student_id = bs.id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+        if student_id is not None:
+            query += " AND (km.red_student_id = ? OR km.blue_student_id = ?)"
+            params.extend([student_id, student_id])
+        if competition:
+            query += " AND km.competition_name LIKE ?"
+            params.append(f"%{competition.strip()}%")
+        if winner_corner and winner_corner != "All":
+            query += " AND km.winner_corner = ?"
+            params.append(winner_corner)
+        if search:
+            like = f"%{search.strip()}%"
+            query += (
+                " AND (rs.name LIKE ? OR bs.name LIKE ? OR rs.student_code LIKE ? "
+                "OR bs.student_code LIKE ? OR km.competition_name LIKE ? OR km.category LIKE ?)"
+            )
+            params.extend([like, like, like, like, like, like])
+        query += " ORDER BY km.match_date DESC, km.id DESC"
+        return dict_rows(conn.execute(query, params).fetchall())
+    finally:
+        conn.close()
+
+
+@app.post("/api/scorecard/kumite", status_code=201)
+def create_kumite_match(payload: KumiteMatchCreate) -> Dict[str, Any]:
+    if payload.red_student_id == payload.blue_student_id:
+        raise HTTPException(
+            status_code=400, detail="Red Corner and Blue Corner must be different students."
+        )
+    conn = get_connection()
+    try:
+        red = conn.execute("SELECT id FROM students WHERE id = ?", (payload.red_student_id,)).fetchone()
+        blue = conn.execute("SELECT id FROM students WHERE id = ?", (payload.blue_student_id,)).fetchone()
+        if not red or not blue:
+            raise HTTPException(status_code=404, detail="Selected student not found.")
+
+        cur = conn.execute(
+            """
+            INSERT INTO kumite_matches (
+                competition_name, category, round_number,
+                red_student_id, blue_student_id,
+                red_score, blue_score,
+                red_yuko, red_wazaari, red_ippon,
+                blue_yuko, blue_wazaari, blue_ippon,
+                red_penalties, blue_penalties, senshu,
+                duration_seconds, elapsed_seconds,
+                winner_corner, win_reason, match_date, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.competition_name.strip(),
+                payload.category.strip(),
+                payload.round_number.strip(),
+                payload.red_student_id,
+                payload.blue_student_id,
+                payload.red_score,
+                payload.blue_score,
+                payload.red_yuko,
+                payload.red_wazaari,
+                payload.red_ippon,
+                payload.blue_yuko,
+                payload.blue_wazaari,
+                payload.blue_ippon,
+                payload.red_penalties,
+                payload.blue_penalties,
+                payload.senshu,
+                payload.duration_seconds,
+                payload.elapsed_seconds,
+                payload.winner_corner,
+                payload.win_reason.strip(),
+                payload.match_date,
+                payload.notes.strip(),
+            ),
+        )
+        conn.commit()
+        return fetch_kumite_row(conn, cur.lastrowid)
+    finally:
+        conn.close()
+
+
+@app.put("/api/scorecard/kumite/{match_id}")
+def update_kumite_match(match_id: int, payload: KumiteMatchUpdate) -> Dict[str, Any]:
+    if payload.red_student_id == payload.blue_student_id:
+        raise HTTPException(
+            status_code=400, detail="Red Corner and Blue Corner must be different students."
+        )
+    conn = get_connection()
+    try:
+        existing = conn.execute("SELECT id FROM kumite_matches WHERE id = ?", (match_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Kumite match not found.")
+        conn.execute(
+            """
+            UPDATE kumite_matches SET
+                competition_name = ?, category = ?, round_number = ?,
+                red_student_id = ?, blue_student_id = ?,
+                red_score = ?, blue_score = ?,
+                red_yuko = ?, red_wazaari = ?, red_ippon = ?,
+                blue_yuko = ?, blue_wazaari = ?, blue_ippon = ?,
+                red_penalties = ?, blue_penalties = ?, senshu = ?,
+                duration_seconds = ?, elapsed_seconds = ?,
+                winner_corner = ?, win_reason = ?, match_date = ?, notes = ?
+            WHERE id = ?
+            """,
+            (
+                payload.competition_name.strip(),
+                payload.category.strip(),
+                payload.round_number.strip(),
+                payload.red_student_id,
+                payload.blue_student_id,
+                payload.red_score,
+                payload.blue_score,
+                payload.red_yuko,
+                payload.red_wazaari,
+                payload.red_ippon,
+                payload.blue_yuko,
+                payload.blue_wazaari,
+                payload.blue_ippon,
+                payload.red_penalties,
+                payload.blue_penalties,
+                payload.senshu,
+                payload.duration_seconds,
+                payload.elapsed_seconds,
+                payload.winner_corner,
+                payload.win_reason.strip(),
+                payload.match_date,
+                payload.notes.strip(),
+                match_id,
+            ),
+        )
+        conn.commit()
+        return fetch_kumite_row(conn, match_id)
+    finally:
+        conn.close()
+
+
+@app.delete("/api/scorecard/kumite/{match_id}")
+def delete_kumite_match(match_id: int) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        cur = conn.execute("DELETE FROM kumite_matches WHERE id = ?", (match_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Kumite match not found.")
+        return {"message": "Kumite match deleted"}
+    finally:
+        conn.close()
+
+
+@app.get("/api/scorecard/reports")
+def get_scorecard_reports(
+    student_id: Optional[int] = Query(None),
+    competition: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        kata_rows = list_kata_scores(
+            student_id=student_id,
+            competition=competition,
+            age_category=None,
+            belt_category=None,
+            search=search,
+        )
+        kumite_rows = list_kumite_matches(
+            student_id=student_id,
+            competition=competition,
+            winner_corner=None,
+            search=search,
+        )
+
+        # Build Competition Standings (Winner & Runner-up)
+        competition_results: List[Dict[str, Any]] = []
+
+        # Kata divisions
+        kata_groups: Dict[tuple, List[Dict[str, Any]]] = {}
+        for k in kata_rows:
+            key = (k["competition_name"], k["age_category"], k["belt_category"])
+            kata_groups.setdefault(key, []).append(k)
+
+        for (comp_name, age_cat, belt_cat), entries in kata_groups.items():
+            best_by_student: Dict[int, Dict[str, Any]] = {}
+            for e in entries:
+                sid = e["student_id"]
+                if sid not in best_by_student or e["final_score"] > best_by_student[sid]["final_score"]:
+                    best_by_student[sid] = e
+            ranked = sorted(
+                best_by_student.values(),
+                key=lambda x: (x["final_score"], x["highest_score"]),
+                reverse=True,
+            )
+            winner = ranked[0] if len(ranked) >= 1 else None
+            runner_up = ranked[1] if len(ranked) >= 2 else None
+            competition_results.append(
+                {
+                    "discipline": "Kata",
+                    "competition_name": comp_name,
+                    "division": f"{age_cat} • {belt_cat}",
+                    "participants": len(ranked),
+                    "winner_name": f"{winner['student_name']} ({winner['student_code']})" if winner else "-",
+                    "winner_detail": f"Score: {winner['final_score']:.2f}" if winner else "-",
+                    "runner_up_name": f"{runner_up['student_name']} ({runner_up['student_code']})" if runner_up else "-",
+                    "runner_up_detail": f"Score: {runner_up['final_score']:.2f}" if runner_up else "-",
+                    "event_date": entries[0]["event_date"],
+                }
+            )
+
+        # Kumite divisions
+        kumite_groups: Dict[tuple, List[Dict[str, Any]]] = {}
+        for m in kumite_rows:
+            key = (m["competition_name"], m["category"] or "Open Division")
+            kumite_groups.setdefault(key, []).append(m)
+
+        for (comp_name, cat), matches in kumite_groups.items():
+            # Prefer an explicit Final round match if present, else latest decided match
+            decided = [m for m in matches if m["winner_corner"] in ("Red", "Blue")]
+            finals = [m for m in decided if "final" in m["round_number"].lower() and "semi" not in m["round_number"].lower()]
+            deciding_match = finals[0] if finals else (decided[0] if decided else matches[0])
+
+            if deciding_match["winner_corner"] == "Red":
+                w_name = f"{deciding_match['red_student_name']} ({deciding_match['red_student_code']})"
+                r_name = f"{deciding_match['blue_student_name']} ({deciding_match['blue_student_code']})"
+                w_det = f"Red {deciding_match['red_score']} - {deciding_match['blue_score']} ({deciding_match['win_reason']})"
+                r_det = f"Blue {deciding_match['blue_score']} - {deciding_match['red_score']}"
+            elif deciding_match["winner_corner"] == "Blue":
+                w_name = f"{deciding_match['blue_student_name']} ({deciding_match['blue_student_code']})"
+                r_name = f"{deciding_match['red_student_name']} ({deciding_match['red_student_code']})"
+                w_det = f"Blue {deciding_match['blue_score']} - {deciding_match['red_score']} ({deciding_match['win_reason']})"
+                r_det = f"Red {deciding_match['red_score']} - {deciding_match['blue_score']}"
+            else:
+                w_name = "Draw"
+                r_name = "-"
+                w_det = f"{deciding_match['red_score']} - {deciding_match['blue_score']}"
+                r_det = "-"
+
+            participants = set()
+            for m in matches:
+                participants.add(m["red_student_id"])
+                participants.add(m["blue_student_id"])
+
+            competition_results.append(
+                {
+                    "discipline": "Kumite",
+                    "competition_name": comp_name,
+                    "division": cat,
+                    "participants": len(participants),
+                    "winner_name": w_name,
+                    "winner_detail": w_det,
+                    "runner_up_name": r_name,
+                    "runner_up_detail": r_det,
+                    "event_date": deciding_match["match_date"],
+                }
+            )
+
+        competition_results.sort(key=lambda x: x["event_date"], reverse=True)
+
+        return {
+            "kata_history": kata_rows,
+            "kumite_history": kumite_rows,
+            "competition_results": competition_results,
+            "academy": get_settings_map(conn),
+        }
     finally:
         conn.close()
 

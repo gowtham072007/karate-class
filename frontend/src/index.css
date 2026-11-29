@@ -61,16 +61,19 @@
   background: #a1a1aa;
 }
 
-/* Print styles: print only the receipt cleanly */
+/* Print styles: print only the receipt or printable scorecard cleanly */
 @media print {
   body * {
     visibility: hidden !important;
   }
   #printable-receipt,
-  #printable-receipt * {
+  #printable-receipt *,
+  #printable-scorecard,
+  #printable-scorecard * {
     visibility: visible !important;
   }
-  #printable-receipt {
+  #printable-receipt,
+  #printable-scorecard {
     position: fixed !important;
     inset: 0 !important;
     width: 100% !important;

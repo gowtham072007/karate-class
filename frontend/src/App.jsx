@@ -7,6 +7,7 @@ import {
   Clock,
   ScrollText,
   FileBarChart2,
+  Trophy,
   Menu,
   X,
   Maximize2,
@@ -24,6 +25,7 @@ import FeesView from "./views/FeesView";
 import TimetableView from "./views/TimetableView";
 import RulesView from "./views/RulesView";
 import ReportsView from "./views/ReportsView";
+import ScorecardView from "./views/ScorecardView";
 
 const NAV_ITEMS = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -32,6 +34,7 @@ const NAV_ITEMS = [
   { id: "fees", label: "Fees & Receipts", icon: IndianRupee },
   { id: "timetable", label: "Timetable", icon: Clock },
   { id: "rules", label: "Class Rules", icon: ScrollText },
+  { id: "scorecard", label: "Scorecard", icon: Trophy },
   { id: "reports", label: "Reports", icon: FileBarChart2 },
 ];
 
@@ -263,6 +266,9 @@ export default function App() {
               onOpenFullscreenRules={() => setFullscreenRulesOpen(true)}
               onDataChanged={refreshDashboard}
             />
+          )}
+          {activeView === "scorecard" && (
+            <ScorecardView academy={settings} notify={notify} />
           )}
           {activeView === "reports" && (
             <ReportsView batches={batches} notify={notify} />
