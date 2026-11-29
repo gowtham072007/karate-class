@@ -1,0 +1,30 @@
+# Kuroobi Karate Academy — Management System
+
+A complete, single-member, no-login Karate Academy Management System built with **FastAPI**, **SQLite**, **React**, **Tailwind CSS**, **jsPDF**, and **openpyxl**.
+
+## Key Features
+- **No Login / Single Dashboard**: Opens directly into one unified management dashboard controlled by a single member.
+- **Dashboard**: Total students, today's present & absent counts, total & monthly fees collected, pending fees, today's classes, 10-day attendance trend, 6-month fee chart, and Dojo Class Rules.
+- **Student Management**: Add, edit, view profile/history, delete, search/filter, and assign batches.
+- **Attendance Management**: Daily Present/Absent marking (single & bulk), date/batch/student filters, monthly attendance reports, and attendance percentage tracking.
+- **Fees & Receipts**: Set recurring or month-only student fees, record payments, track Paid/Pending balances, search payment history, and print/save official payment receipts.
+- **Timetable Management**: Weekly class schedules with batches, instructors, timings, and highlighted Today's Timetable.
+- **Class Rules & Full-Screen Mode**: Manage Dojo Kun rules on the main dashboard and launch a high-contrast Full-Screen Dojo Display Mode.
+- **Reports & Exports**: Daily Attendance, Monthly Attendance, Monthly Fees Collection, Pending Fees, and Student Performance & Summary reports with **PDF** and **Excel (`.xlsx`)** exports.
+
+## Quick Start
+
+```bash
+pip install -r requirements.txt
+npm install --prefix frontend
+npm run build --prefix frontend
+python app.py
+```
+
+Open `http://127.0.0.1:8000` in your browser.
+
+## Run Tests
+
+```bash
+python -m pytest tests/test_api.py -v
+```

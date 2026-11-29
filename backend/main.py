@@ -1,0 +1,1557 @@
+import sqlite3
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .database import get_connection, init_db
+from .excel_export import build_excel_report
+from .models import (
+    AcademySettingsUpdate,
+    AttendanceBulkMark,
+    BatchCreate,
+    BatchUpdate,
+    ClassRuleCreate,
+    ClassRuleUpdate,
+    FeePaymentCreate,
+    StudentCreate,
+    StudentFeeSet,
+    StudentUpdate,
+    TimetableCreate,
+    TimetableUpdate,
+)
+
+WEEKDAYS = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+]
+
+init_db()
+
+app = FastAPI(title="Karate Academy Management System", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def dict_row(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
+    return dict(row) if row is not None else None
+
+
+def dict_rows(rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
+    return [dict(r) for r in rows]
+
+
+def get_settings_map(conn: sqlite3.Connection) -> Dict[str, str]:
+    rows = conn.execute("SELECT key, value FROM academy_settings").fetchall()
+    return {r["key"]: r["value"] for r in rows}
+
+
+def generate_next_student_code(conn: sqlite3.Connection) -> str:
+    rows = conn.execute("SELECT student_code FROM students").fetchall()
+    max_num = 0
+    for r in rows:
+        code = r["student_code"]
+        if code.startswith("KRT-"):
+            part = code[4:]
+            if part.isdigit():
+                max_num = max(max_num, int(part))
+    return f"KRT-{max_num + 1:03d}"
+
+
+def generate_receipt_no(conn: sqlite3.Connection, billing_month: str) -> str:
+    prefix = f"REC-{billing_month.replace('-', '')}-"
+    rows = conn.execute(
+        "SELECT receipt_no FROM fee_payments WHERE receipt_no LIKE ?",
+        (f"{prefix}%",),
+    ).fetchall()
+    max_seq = 0
+    for r in rows:
+        tail = r["receipt_no"].replace(prefix, "")
+        if tail.isdigit():
+            max_seq = max(max_seq, int(tail))
+    return f"{prefix}{max_seq + 1:04d}"
+
+
+def get_effective_fee(
+    conn: sqlite3.Connection, student_id: int, default_fee: float, billing_month: str
+) -> float:
+    override = conn.execute(
+        """
+        SELECT fee_amount FROM student_monthly_fees
+        WHERE student_id = ? AND billing_month = ?
+        """,
+        (student_id, billing_month),
+    ).fetchone()
+    if override is not None:
+        return float(override["fee_amount"])
+    return float(default_fee)
+
+
+def compute_monthly_fees_data(
+    conn: sqlite3.Connection,
+    month: str,
+    batch_id: Optional[int] = None,
+    status_filter: Optional[str] = None,
+    search: Optional[str] = None,
+) -> Dict[str, Any]:
+    query = """
+        SELECT s.id, s.student_code, s.name, s.phone, s.belt_rank, s.monthly_fee,
+               s.status AS student_status, s.batch_id,
+               COALESCE(b.name, 'Unassigned') AS batch_name
+        FROM students s
+        LEFT JOIN batches b ON s.batch_id = b.id
+        WHERE s.status = 'Active'
+    """
+    params: List[Any] = []
+    if batch_id is not None:
+        query += " AND s.batch_id = ?"
+        params.append(batch_id)
+    if search:
+        like = f"%{search.strip()}%"
+        query += " AND (s.name LIKE ? OR s.student_code LIKE ? OR s.phone LIKE ?)"
+        params.extend([like, like, like])
+    query += " ORDER BY s.student_code ASC"
+
+    students = dict_rows(conn.execute(query, params).fetchall())
+    overrides = {
+        r["student_id"]: float(r["fee_amount"])
+        for r in conn.execute(
+            "SELECT student_id, fee_amount FROM student_monthly_fees WHERE billing_month = ?",
+            (month,),
+        ).fetchall()
+    }
+
+    payments_rows = dict_rows(
+        conn.execute(
+            """
+            SELECT id, student_id, receipt_no, amount_paid, payment_date, payment_method
+            FROM fee_payments
+            WHERE billing_month = ?
+            ORDER BY payment_date DESC, id DESC
+            """,
+            (month,),
+        ).fetchall()
+    )
+
+    payments_by_student: Dict[int, List[Dict[str, Any]]] = {}
+    for p in payments_rows:
+        payments_by_student.setdefault(p["student_id"], []).append(p)
+
+    items: List[Dict[str, Any]] = []
+    total_expected = 0.0
+    total_collected = 0.0
+    total_pending = 0.0
+    paid_count = 0
+    pending_count = 0
+
+    for s in students:
+        sid = s["id"]
+        eff_fee = overrides.get(sid, float(s["monthly_fee"]))
+        stu_payments = payments_by_student.get(sid, [])
+        paid_amt = sum(float(p["amount_paid"]) for p in stu_payments)
+        balance = max(0.0, round(eff_fee - paid_amt, 2))
+        fee_status = "Paid" if paid_amt >= eff_fee else "Pending"
+
+        total_expected += eff_fee
+        total_collected += paid_amt
+        total_pending += balance
+        if fee_status == "Paid":
+            paid_count += 1
+        else:
+            pending_count += 1
+
+        if status_filter and status_filter != "All" and fee_status != status_filter:
+            continue
+
+        latest = stu_payments[0] if stu_payments else None
+        items.append(
+            {
+                "student_id": sid,
+                "student_code": s["student_code"],
+                "name": s["name"],
+                "phone": s["phone"],
+                "belt_rank": s["belt_rank"],
+                "batch_id": s["batch_id"],
+                "batch_name": s["batch_name"],
+                "billing_month": month,
+                "monthly_fee": round(eff_fee, 2),
+                "amount_paid": round(paid_amt, 2),
+                "balance": balance,
+                "status": fee_status,
+                "payment_count": len(stu_payments),
+                "latest_payment_id": latest["id"] if latest else None,
+                "latest_receipt_no": latest["receipt_no"] if latest else None,
+                "latest_payment_date": latest["payment_date"] if latest else None,
+                "latest_payment_method": latest["payment_method"] if latest else None,
+            }
+        )
+
+    return {
+        "month": month,
+        "summary": {
+            "total_expected": round(total_expected, 2),
+            "total_collected": round(total_collected, 2),
+            "total_pending": round(total_pending, 2),
+            "paid_count": paid_count,
+            "pending_count": pending_count,
+            "total_students": len(students),
+        },
+        "records": items,
+    }
+
+
+@app.get("/api/health")
+def health() -> Dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/settings")
+def get_settings() -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        return get_settings_map(conn)
+    finally:
+        conn.close()
+
+
+@app.put("/api/settings")
+def update_settings(payload: AcademySettingsUpdate) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        pairs = [
+            ("academy_name", payload.academy_name.strip()),
+            ("academy_subtitle", payload.academy_subtitle.strip()),
+            ("academy_phone", payload.academy_phone.strip()),
+            ("academy_address", payload.academy_address.strip()),
+            ("currency_symbol", payload.currency_symbol.strip()),
+        ]
+        conn.executemany(
+            """
+            INSERT INTO academy_settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            pairs,
+        )
+        conn.commit()
+        return get_settings_map(conn)
+    finally:
+        conn.close()
+
+
+@app.get("/api/dashboard")
+def get_dashboard() -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        today = date.today()
+        today_str = today.isoformat()
+        cur_month = today.strftime("%Y-%m")
+        today_weekday = today.strftime("%A")
+
+        total_students = conn.execute("SELECT COUNT(*) FROM students").fetchone()[0]
+        active_students = conn.execute(
+            "SELECT COUNT(*) FROM students WHERE status = 'Active'"
+        ).fetchone()[0]
+
+        today_att = conn.execute(
+            """
+            SELECT
+                SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END) AS present_count,
+                SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END) AS absent_count
+            FROM attendance
+            WHERE date = ?
+            """,
+            (today_str,),
+        ).fetchone()
+        today_present = int(today_att["present_count"] or 0)
+        today_absent = int(today_att["absent_count"] or 0)
+        today_unmarked = max(0, active_students - (today_present + today_absent))
+
+        fees_data = compute_monthly_fees_data(conn, cur_month)
+        all_time_collected = conn.execute(
+            "SELECT COALESCE(SUM(amount_paid), 0) FROM fee_payments"
+        ).fetchone()[0]
+
+        today_classes = dict_rows(
+            conn.execute(
+                """
+                SELECT t.*, COALESCE(b.name, 'Open Batch') AS batch_name
+                FROM timetable t
+                LEFT JOIN batches b ON t.batch_id = b.id
+                WHERE t.weekday = ?
+                ORDER BY t.start_time ASC
+                """,
+                (today_weekday,),
+            ).fetchall()
+        )
+
+        rules = dict_rows(
+            conn.execute(
+                """
+                SELECT * FROM class_rules
+                WHERE is_active = 1
+                ORDER BY rule_number ASC, id ASC
+                """
+            ).fetchall()
+        )
+
+        # Last 10 days attendance trend
+        trend = []
+        for offset in range(9, -1, -1):
+            d = today - timedelta(days=offset)
+            d_str = d.isoformat()
+            row = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END) AS present,
+                    SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END) AS absent
+                FROM attendance WHERE date = ?
+                """,
+                (d_str,),
+            ).fetchone()
+            trend.append(
+                {
+                    "date": d_str,
+                    "label": d.strftime("%d %b"),
+                    "present": int(row["present"] or 0),
+                    "absent": int(row["absent"] or 0),
+                }
+            )
+
+        # Last 6 months fee chart
+        fee_chart = []
+        first_of_cur = today.replace(day=1)
+        months_list = []
+        m_cursor = first_of_cur
+        for _ in range(6):
+            months_list.append(m_cursor)
+            m_cursor = (m_cursor - timedelta(days=1)).replace(day=1)
+        months_list.reverse()
+
+        for m_dt in months_list:
+            m_str = m_dt.strftime("%Y-%m")
+            m_summary = compute_monthly_fees_data(conn, m_str)["summary"]
+            fee_chart.append(
+                {
+                    "month": m_str,
+                    "label": m_dt.strftime("%b %y"),
+                    "collected": m_summary["total_collected"],
+                    "pending": m_summary["total_pending"],
+                }
+            )
+
+        recent_payments = dict_rows(
+            conn.execute(
+                """
+                SELECT fp.*, s.name AS student_name, s.student_code,
+                       COALESCE(b.name, 'Unassigned') AS batch_name
+                FROM fee_payments fp
+                JOIN students s ON fp.student_id = s.id
+                LEFT JOIN batches b ON s.batch_id = b.id
+                ORDER BY fp.payment_date DESC, fp.id DESC
+                LIMIT 5
+                """
+            ).fetchall()
+        )
+
+        return {
+            "stats": {
+                "total_students": total_students,
+                "active_students": active_students,
+                "today_present": today_present,
+                "today_absent": today_absent,
+                "today_unmarked": today_unmarked,
+                "total_fees_collected": round(float(all_time_collected or 0), 2),
+                "month_fees_collected": fees_data["summary"]["total_collected"],
+                "pending_fees": fees_data["summary"]["total_pending"],
+                "pending_students_count": fees_data["summary"]["pending_count"],
+                "today_classes_count": len(today_classes),
+                "today_date": today_str,
+                "today_weekday": today_weekday,
+                "current_month": cur_month,
+            },
+            "today_classes": today_classes,
+            "rules": rules,
+            "attendance_trend": trend,
+            "fee_chart": fee_chart,
+            "recent_payments": recent_payments,
+            "settings": get_settings_map(conn),
+        }
+    finally:
+        conn.close()
+
+
+# ---------------- BATCHES ----------------
+@app.get("/api/batches")
+def list_batches() -> List[Dict[str, Any]]:
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT b.*,
+                   (SELECT COUNT(*) FROM students s WHERE s.batch_id = b.id AND s.status = 'Active') AS student_count
+            FROM batches b
+            ORDER BY b.id ASC
+            """
+        ).fetchall()
+        return dict_rows(rows)
+    finally:
+        conn.close()
+
+
+@app.post("/api/batches", status_code=201)
+def create_batch(payload: BatchCreate) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            "INSERT INTO batches (name, description, default_fee) VALUES (?, ?, ?)",
+            (payload.name.strip(), payload.description.strip(), payload.default_fee),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM batches WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return dict(row)
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=400, detail="A batch with that name already exists.")
+    finally:
+        conn.close()
+
+
+@app.put("/api/batches/{batch_id}")
+def update_batch(batch_id: int, payload: BatchUpdate) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        existing = conn.execute("SELECT id FROM batches WHERE id = ?", (batch_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Batch not found.")
+        conn.execute(
+            "UPDATE batches SET name = ?, description = ?, default_fee = ? WHERE id = ?",
+            (payload.name.strip(), payload.description.strip(), payload.default_fee, batch_id),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
+        return dict(row)
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=400, detail="A batch with that name already exists.")
+    finally:
+        conn.close()
+
+
+@app.delete("/api/batches/{batch_id}")
+def delete_batch(batch_id: int) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        cur = conn.execute("DELETE FROM batches WHERE id = ?", (batch_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Batch not found.")
+        return {"message": "Batch deleted"}
+    finally:
+        conn.close()
+
+
+# ---------------- STUDENTS ----------------
+@app.get("/api/students/next-code")
+def next_student_code() -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        return {"student_code": generate_next_student_code(conn)}
+    finally:
+        conn.close()
+
+
+@app.get("/api/students")
+def list_students(
+    search: Optional[str] = Query(None),
+    batch_id: Optional[int] = Query(None),
+    gender: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    try:
+        query = """
+            SELECT s.*, COALESCE(b.name, 'Unassigned') AS batch_name
+            FROM students s
+            LEFT JOIN batches b ON s.batch_id = b.id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (s.name LIKE ? OR s.student_code LIKE ? OR s.phone LIKE ? OR s.address LIKE ?)"
+            params.extend([like, like, like, like])
+        if batch_id is not None:
+            query += " AND s.batch_id = ?"
+            params.append(batch_id)
+        if gender and gender != "All":
+            query += " AND s.gender = ?"
+            params.append(gender)
+        if status and status != "All":
+            query += " AND s.status = ?"
+            params.append(status)
+
+        query += " ORDER BY s.id DESC"
+        return dict_rows(conn.execute(query, params).fetchall())
+    finally:
+        conn.close()
+
+
+@app.get("/api/students/{student_id}")
+def get_student_detail(student_id: int) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        student = conn.execute(
+            """
+            SELECT s.*, COALESCE(b.name, 'Unassigned') AS batch_name
+            FROM students s
+            LEFT JOIN batches b ON s.batch_id = b.id
+            WHERE s.id = ?
+            """,
+            (student_id,),
+        ).fetchone()
+        if not student:
+            raise HTTPException(status_code=404, detail="Student not found.")
+
+        att_stats = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_days,
+                SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END) AS present_days,
+                SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END) AS absent_days
+            FROM attendance
+            WHERE student_id = ?
+            """,
+            (student_id,),
+        ).fetchone()
+        total_days = int(att_stats["total_days"] or 0)
+        present_days = int(att_stats["present_days"] or 0)
+        absent_days = int(att_stats["absent_days"] or 0)
+        att_pct = round((present_days / total_days) * 100, 1) if total_days > 0 else 0.0
+
+        recent_attendance = dict_rows(
+            conn.execute(
+                """
+                SELECT date, status, remarks FROM attendance
+                WHERE student_id = ?
+                ORDER BY date DESC
+                LIMIT 15
+                """,
+                (student_id,),
+            ).fetchall()
+        )
+
+        payments = dict_rows(
+            conn.execute(
+                """
+                SELECT * FROM fee_payments
+                WHERE student_id = ?
+                ORDER BY payment_date DESC, id DESC
+                """,
+                (student_id,),
+            ).fetchall()
+        )
+
+        return {
+            "student": dict(student),
+            "attendance_summary": {
+                "total_days": total_days,
+                "present_days": present_days,
+                "absent_days": absent_days,
+                "percentage": att_pct,
+            },
+            "recent_attendance": recent_attendance,
+            "payments": payments,
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/students", status_code=201)
+def create_student(payload: StudentCreate) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        code = (
+            payload.student_code.strip()
+            if payload.student_code and payload.student_code.strip()
+            else generate_next_student_code(conn)
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO students (
+                student_code, name, age, gender, phone, address, joining_date,
+                batch_id, belt_rank, monthly_fee, status, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                code,
+                payload.name.strip(),
+                payload.age,
+                payload.gender,
+                payload.phone.strip(),
+                payload.address.strip(),
+                payload.joining_date,
+                payload.batch_id,
+                payload.belt_rank.strip() or "White Belt",
+                payload.monthly_fee,
+                payload.status,
+                payload.notes.strip(),
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT s.*, COALESCE(b.name, 'Unassigned') AS batch_name
+            FROM students s LEFT JOIN batches b ON s.batch_id = b.id
+            WHERE s.id = ?
+            """,
+            (cur.lastrowid,),
+        ).fetchone()
+        return dict(row)
+    except sqlite3.IntegrityError:
+        raise HTTPException(
+            status_code=400, detail="Student ID already exists. Please use a unique ID."
+        )
+    finally:
+        conn.close()
+
+
+@app.put("/api/students/{student_id}")
+def update_student(student_id: int, payload: StudentUpdate) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        existing = conn.execute(
+            "SELECT * FROM students WHERE id = ?", (student_id,)
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Student not found.")
+
+        code = (
+            payload.student_code.strip()
+            if payload.student_code and payload.student_code.strip()
+            else existing["student_code"]
+        )
+        conn.execute(
+            """
+            UPDATE students SET
+                student_code = ?, name = ?, age = ?, gender = ?, phone = ?,
+                address = ?, joining_date = ?, batch_id = ?, belt_rank = ?,
+                monthly_fee = ?, status = ?, notes = ?
+            WHERE id = ?
+            """,
+            (
+                code,
+                payload.name.strip(),
+                payload.age,
+                payload.gender,
+                payload.phone.strip(),
+                payload.address.strip(),
+                payload.joining_date,
+                payload.batch_id,
+                payload.belt_rank.strip() or "White Belt",
+                payload.monthly_fee,
+                payload.status,
+                payload.notes.strip(),
+                student_id,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT s.*, COALESCE(b.name, 'Unassigned') AS batch_name
+            FROM students s LEFT JOIN batches b ON s.batch_id = b.id
+            WHERE s.id = ?
+            """,
+            (student_id,),
+        ).fetchone()
+        return dict(row)
+    except sqlite3.IntegrityError:
+        raise HTTPException(
+            status_code=400, detail="Student ID already exists. Please use a unique ID."
+        )
+    finally:
+        conn.close()
+
+
+@app.delete("/api/students/{student_id}")
+def delete_student(student_id: int) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        cur = conn.execute("DELETE FROM students WHERE id = ?", (student_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Student not found.")
+        return {"message": "Student deleted"}
+    finally:
+        conn.close()
+
+
+# ---------------- ATTENDANCE ----------------
+@app.get("/api/attendance/daily")
+def get_daily_attendance(
+    att_date: str = Query(default_factory=lambda: date.today().isoformat(), alias="date"),
+    batch_id: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        query = """
+            SELECT s.id AS student_id, s.student_code, s.name, s.belt_rank, s.batch_id,
+                   COALESCE(b.name, 'Unassigned') AS batch_name,
+                   COALESCE(a.status, 'Unmarked') AS status,
+                   COALESCE(a.remarks, '') AS remarks
+            FROM students s
+            LEFT JOIN batches b ON s.batch_id = b.id
+            LEFT JOIN attendance a ON a.student_id = s.id AND a.date = ?
+            WHERE (s.status = 'Active' OR a.id IS NOT NULL)
+        """
+        params: List[Any] = [att_date]
+        if batch_id is not None:
+            query += " AND s.batch_id = ?"
+            params.append(batch_id)
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (s.name LIKE ? OR s.student_code LIKE ?)"
+            params.extend([like, like])
+        query += " ORDER BY s.student_code ASC"
+
+        rows = dict_rows(conn.execute(query, params).fetchall())
+        present_count = sum(1 for r in rows if r["status"] == "Present")
+        absent_count = sum(1 for r in rows if r["status"] == "Absent")
+        unmarked_count = sum(1 for r in rows if r["status"] == "Unmarked")
+        return {
+            "date": att_date,
+            "summary": {
+                "total": len(rows),
+                "present": present_count,
+                "absent": absent_count,
+                "unmarked": unmarked_count,
+            },
+            "records": rows,
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/attendance/mark")
+def mark_attendance(payload: AttendanceBulkMark) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        updated = 0
+        for rec in payload.records:
+            stu = conn.execute(
+                "SELECT batch_id FROM students WHERE id = ?", (rec.student_id,)
+            ).fetchone()
+            if not stu:
+                continue
+            conn.execute(
+                """
+                INSERT INTO attendance (student_id, batch_id, date, status, remarks, updated_at)
+                VALUES (?, ?, ?, ?, ?, datetime('now'))
+                ON CONFLICT(student_id, date) DO UPDATE SET
+                    status = excluded.status,
+                    remarks = excluded.remarks,
+                    batch_id = excluded.batch_id,
+                    updated_at = datetime('now')
+                """,
+                (rec.student_id, stu["batch_id"], payload.date, rec.status, rec.remarks.strip()),
+            )
+            updated += 1
+        conn.commit()
+        return {"date": payload.date, "updated": updated}
+    finally:
+        conn.close()
+
+
+@app.get("/api/attendance/monthly")
+def get_monthly_attendance(
+    month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
+    batch_id: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        like_month = f"{month}-%"
+        query = """
+            SELECT s.id AS student_id, s.student_code, s.name, s.belt_rank,
+                   s.batch_id, COALESCE(b.name, 'Unassigned') AS batch_name,
+                   COALESCE(SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END), 0) AS present_days,
+                   COALESCE(SUM(CASE WHEN a.status = 'Absent' THEN 1 ELSE 0 END), 0) AS absent_days,
+                   COUNT(a.id) AS total_marked
+            FROM students s
+            LEFT JOIN batches b ON s.batch_id = b.id
+            LEFT JOIN attendance a ON a.student_id = s.id AND a.date LIKE ?
+            WHERE s.status = 'Active'
+        """
+        params: List[Any] = [like_month]
+        if batch_id is not None:
+            query += " AND s.batch_id = ?"
+            params.append(batch_id)
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (s.name LIKE ? OR s.student_code LIKE ?)"
+            params.extend([like, like])
+        query += " GROUP BY s.id ORDER BY s.student_code ASC"
+
+        rows = dict_rows(conn.execute(query, params).fetchall())
+        for r in rows:
+            total = int(r["total_marked"] or 0)
+            present = int(r["present_days"] or 0)
+            r["attendance_pct"] = round((present / total) * 100, 1) if total > 0 else 0.0
+
+        total_present = sum(int(r["present_days"]) for r in rows)
+        total_absent = sum(int(r["absent_days"]) for r in rows)
+        total_marked = sum(int(r["total_marked"]) for r in rows)
+        avg_pct = round((total_present / total_marked) * 100, 1) if total_marked > 0 else 0.0
+
+        return {
+            "month": month,
+            "summary": {
+                "students": len(rows),
+                "total_present": total_present,
+                "total_absent": total_absent,
+                "total_marked": total_marked,
+                "average_pct": avg_pct,
+            },
+            "records": rows,
+        }
+    finally:
+        conn.close()
+
+
+# ---------------- FEES ----------------
+@app.get("/api/fees/monthly-status")
+def get_monthly_fees_status(
+    month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
+    batch_id: Optional[int] = Query(None),
+    status: Optional[str] = Query("All"),
+    search: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        return compute_monthly_fees_data(conn, month, batch_id, status, search)
+    finally:
+        conn.close()
+
+
+@app.put("/api/fees/student-fee")
+def set_student_monthly_fee(payload: StudentFeeSet) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        stu = conn.execute(
+            "SELECT id, monthly_fee FROM students WHERE id = ?", (payload.student_id,)
+        ).fetchone()
+        if not stu:
+            raise HTTPException(status_code=404, detail="Student not found.")
+
+        if payload.apply_mode == "recurring":
+            conn.execute(
+                "UPDATE students SET monthly_fee = ? WHERE id = ?",
+                (payload.monthly_fee, payload.student_id),
+            )
+            if payload.billing_month:
+                conn.execute(
+                    """
+                    INSERT INTO student_monthly_fees (student_id, billing_month, fee_amount, updated_at)
+                    VALUES (?, ?, ?, datetime('now'))
+                    ON CONFLICT(student_id, billing_month) DO UPDATE SET
+                        fee_amount = excluded.fee_amount,
+                        updated_at = datetime('now')
+                    """,
+                    (payload.student_id, payload.billing_month, payload.monthly_fee),
+                )
+        else:
+            if not payload.billing_month:
+                raise HTTPException(
+                    status_code=400,
+                    detail="billing_month is required for month_only fee override.",
+                )
+            conn.execute(
+                """
+                INSERT INTO student_monthly_fees (student_id, billing_month, fee_amount, updated_at)
+                VALUES (?, ?, ?, datetime('now'))
+                ON CONFLICT(student_id, billing_month) DO UPDATE SET
+                    fee_amount = excluded.fee_amount,
+                    updated_at = datetime('now')
+                """,
+                (payload.student_id, payload.billing_month, payload.monthly_fee),
+            )
+        conn.commit()
+        return {"message": "Monthly fee updated", "monthly_fee": payload.monthly_fee}
+    finally:
+        conn.close()
+
+
+@app.get("/api/fees/payments")
+def list_fee_payments(
+    month: Optional[str] = Query(None),
+    batch_id: Optional[int] = Query(None),
+    payment_method: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    try:
+        query = """
+            SELECT fp.*, s.name AS student_name, s.student_code, s.phone,
+                   s.batch_id, COALESCE(b.name, 'Unassigned') AS batch_name
+            FROM fee_payments fp
+            JOIN students s ON fp.student_id = s.id
+            LEFT JOIN batches b ON s.batch_id = b.id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+        if month:
+            query += " AND fp.billing_month = ?"
+            params.append(month)
+        if batch_id is not None:
+            query += " AND s.batch_id = ?"
+            params.append(batch_id)
+        if payment_method and payment_method != "All":
+            query += " AND fp.payment_method = ?"
+            params.append(payment_method)
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (s.name LIKE ? OR s.student_code LIKE ? OR fp.receipt_no LIKE ? OR fp.notes LIKE ?)"
+            params.extend([like, like, like, like])
+        query += " ORDER BY fp.payment_date DESC, fp.id DESC"
+        return dict_rows(conn.execute(query, params).fetchall())
+    finally:
+        conn.close()
+
+
+@app.post("/api/fees/payments", status_code=201)
+def record_fee_payment(payload: FeePaymentCreate) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        stu = conn.execute(
+            "SELECT id, monthly_fee FROM students WHERE id = ?", (payload.student_id,)
+        ).fetchone()
+        if not stu:
+            raise HTTPException(status_code=404, detail="Student not found.")
+
+        expected_fee = get_effective_fee(
+            conn, payload.student_id, float(stu["monthly_fee"]), payload.billing_month
+        )
+        receipt_no = generate_receipt_no(conn, payload.billing_month)
+        cur = conn.execute(
+            """
+            INSERT INTO fee_payments (
+                receipt_no, student_id, billing_month, expected_fee, amount_paid,
+                payment_date, payment_method, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                receipt_no,
+                payload.student_id,
+                payload.billing_month,
+                expected_fee,
+                round(payload.amount_paid, 2),
+                payload.payment_date,
+                payload.payment_method,
+                payload.notes.strip(),
+            ),
+        )
+        conn.commit()
+        return get_receipt_data(cur.lastrowid, conn)
+    finally:
+        conn.close()
+
+
+@app.delete("/api/fees/payments/{payment_id}")
+def delete_fee_payment(payment_id: int) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        cur = conn.execute("DELETE FROM fee_payments WHERE id = ?", (payment_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Payment record not found.")
+        return {"message": "Payment record deleted"}
+    finally:
+        conn.close()
+
+
+def get_receipt_data(payment_id: int, conn: sqlite3.Connection) -> Dict[str, Any]:
+    row = conn.execute(
+        """
+        SELECT fp.*, s.name AS student_name, s.student_code, s.phone, s.address,
+               s.belt_rank, s.monthly_fee AS student_default_fee,
+               COALESCE(b.name, 'Unassigned') AS batch_name
+        FROM fee_payments fp
+        JOIN students s ON fp.student_id = s.id
+        LEFT JOIN batches b ON s.batch_id = b.id
+        WHERE fp.id = ?
+        """,
+        (payment_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Receipt not found.")
+
+    effective_fee = get_effective_fee(
+        conn, row["student_id"], float(row["student_default_fee"]), row["billing_month"]
+    )
+    total_paid_month = conn.execute(
+        """
+        SELECT COALESCE(SUM(amount_paid), 0) FROM fee_payments
+        WHERE student_id = ? AND billing_month = ?
+        """,
+        (row["student_id"], row["billing_month"]),
+    ).fetchone()[0]
+    balance_remaining = max(0.0, round(effective_fee - float(total_paid_month or 0), 2))
+
+    data = dict(row)
+    data["effective_monthly_fee"] = round(effective_fee, 2)
+    data["total_paid_for_month"] = round(float(total_paid_month or 0), 2)
+    data["balance_remaining"] = balance_remaining
+    data["month_status"] = "Paid" if balance_remaining <= 0 else "Pending"
+    data["academy"] = get_settings_map(conn)
+    return data
+
+
+@app.get("/api/fees/receipt/{payment_id}")
+def get_receipt(payment_id: int) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        return get_receipt_data(payment_id, conn)
+    finally:
+        conn.close()
+
+
+# ---------------- TIMETABLE ----------------
+@app.get("/api/timetable")
+def list_timetable(
+    weekday: Optional[str] = Query(None),
+    batch_id: Optional[int] = Query(None),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        query = """
+            SELECT t.*, COALESCE(b.name, 'Open Batch') AS batch_name
+            FROM timetable t
+            LEFT JOIN batches b ON t.batch_id = b.id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+        if weekday and weekday != "All":
+            query += " AND t.weekday = ?"
+            params.append(weekday)
+        if batch_id is not None:
+            query += " AND t.batch_id = ?"
+            params.append(batch_id)
+
+        rows = dict_rows(conn.execute(query, params).fetchall())
+        order_map = {d: i for i, d in enumerate(WEEKDAYS)}
+        rows.sort(key=lambda r: (order_map.get(r["weekday"], 99), r["start_time"]))
+
+        today_weekday = date.today().strftime("%A")
+        today_classes = [r for r in rows if r["weekday"] == today_weekday]
+        return {
+            "today_weekday": today_weekday,
+            "today_classes": today_classes,
+            "schedules": rows,
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/timetable", status_code=201)
+def create_timetable(payload: TimetableCreate) -> Dict[str, Any]:
+    if payload.end_time <= payload.start_time:
+        raise HTTPException(status_code=400, detail="End time must be after start time.")
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO timetable (weekday, start_time, end_time, batch_id, instructor, session_focus, room)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.weekday,
+                payload.start_time,
+                payload.end_time,
+                payload.batch_id,
+                payload.instructor.strip(),
+                payload.session_focus.strip(),
+                payload.room.strip(),
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT t.*, COALESCE(b.name, 'Open Batch') AS batch_name
+            FROM timetable t LEFT JOIN batches b ON t.batch_id = b.id
+            WHERE t.id = ?
+            """,
+            (cur.lastrowid,),
+        ).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@app.put("/api/timetable/{schedule_id}")
+def update_timetable(schedule_id: int, payload: TimetableUpdate) -> Dict[str, Any]:
+    if payload.end_time <= payload.start_time:
+        raise HTTPException(status_code=400, detail="End time must be after start time.")
+    conn = get_connection()
+    try:
+        existing = conn.execute(
+            "SELECT id FROM timetable WHERE id = ?", (schedule_id,)
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Schedule not found.")
+        conn.execute(
+            """
+            UPDATE timetable SET
+                weekday = ?, start_time = ?, end_time = ?, batch_id = ?,
+                instructor = ?, session_focus = ?, room = ?
+            WHERE id = ?
+            """,
+            (
+                payload.weekday,
+                payload.start_time,
+                payload.end_time,
+                payload.batch_id,
+                payload.instructor.strip(),
+                payload.session_focus.strip(),
+                payload.room.strip(),
+                schedule_id,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT t.*, COALESCE(b.name, 'Open Batch') AS batch_name
+            FROM timetable t LEFT JOIN batches b ON t.batch_id = b.id
+            WHERE t.id = ?
+            """,
+            (schedule_id,),
+        ).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@app.delete("/api/timetable/{schedule_id}")
+def delete_timetable(schedule_id: int) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        cur = conn.execute("DELETE FROM timetable WHERE id = ?", (schedule_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Schedule not found.")
+        return {"message": "Schedule deleted"}
+    finally:
+        conn.close()
+
+
+# ---------------- CLASS RULES ----------------
+@app.get("/api/rules")
+def list_rules() -> List[Dict[str, Any]]:
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM class_rules ORDER BY rule_number ASC, id ASC"
+        ).fetchall()
+        return dict_rows(rows)
+    finally:
+        conn.close()
+
+
+@app.post("/api/rules", status_code=201)
+def create_rule(payload: ClassRuleCreate) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        rule_num = payload.rule_number
+        if rule_num is None:
+            max_num = conn.execute(
+                "SELECT COALESCE(MAX(rule_number), 0) FROM class_rules"
+            ).fetchone()[0]
+            rule_num = int(max_num) + 1
+
+        cur = conn.execute(
+            """
+            INSERT INTO class_rules (rule_number, title, description, category, is_active)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                rule_num,
+                payload.title.strip(),
+                payload.description.strip(),
+                payload.category.strip(),
+                1 if payload.is_active else 0,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM class_rules WHERE id = ?", (cur.lastrowid,)
+        ).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@app.put("/api/rules/{rule_id}")
+def update_rule(rule_id: int, payload: ClassRuleUpdate) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        existing = conn.execute(
+            "SELECT * FROM class_rules WHERE id = ?", (rule_id,)
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Rule not found.")
+
+        rule_num = payload.rule_number or existing["rule_number"]
+        conn.execute(
+            """
+            UPDATE class_rules SET
+                rule_number = ?, title = ?, description = ?, category = ?, is_active = ?
+            WHERE id = ?
+            """,
+            (
+                rule_num,
+                payload.title.strip(),
+                payload.description.strip(),
+                payload.category.strip(),
+                1 if payload.is_active else 0,
+                rule_id,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM class_rules WHERE id = ?", (rule_id,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@app.delete("/api/rules/{rule_id}")
+def delete_rule(rule_id: int) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        cur = conn.execute("DELETE FROM class_rules WHERE id = ?", (rule_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Rule not found.")
+        return {"message": "Rule deleted"}
+    finally:
+        conn.close()
+
+
+# ---------------- REPORTS & EXPORTS ----------------
+def build_report_payload(
+    conn: sqlite3.Connection,
+    report_type: str,
+    att_date: str,
+    month: str,
+    batch_id: Optional[int],
+    search: Optional[str],
+) -> Dict[str, Any]:
+    settings = get_settings_map(conn)
+    currency = settings.get("currency_symbol", "₹")
+
+    if report_type == "daily-attendance":
+        query = """
+            SELECT s.student_code, s.name, COALESCE(b.name, 'Unassigned') AS batch_name,
+                   s.belt_rank, COALESCE(a.status, 'Unmarked') AS status,
+                   COALESCE(a.remarks, '') AS remarks
+            FROM students s
+            LEFT JOIN batches b ON s.batch_id = b.id
+            LEFT JOIN attendance a ON a.student_id = s.id AND a.date = ?
+            WHERE (s.status = 'Active' OR a.id IS NOT NULL)
+        """
+        params: List[Any] = [att_date]
+        if batch_id is not None:
+            query += " AND s.batch_id = ?"
+            params.append(batch_id)
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (s.name LIKE ? OR s.student_code LIKE ?)"
+            params.extend([like, like])
+        query += " ORDER BY s.student_code ASC"
+        rows = dict_rows(conn.execute(query, params).fetchall())
+        present = sum(1 for r in rows if r["status"] == "Present")
+        absent = sum(1 for r in rows if r["status"] == "Absent")
+        unmarked = sum(1 for r in rows if r["status"] == "Unmarked")
+        return {
+            "report_type": report_type,
+            "title": "Daily Attendance Report",
+            "subtitle": f"Date: {att_date}",
+            "columns": ["Student ID", "Student Name", "Batch", "Belt Rank", "Status", "Remarks"],
+            "rows": [
+                [r["student_code"], r["name"], r["batch_name"], r["belt_rank"], r["status"], r["remarks"] or "-"]
+                for r in rows
+            ],
+            "summary": [
+                {"label": "Total Students", "value": len(rows)},
+                {"label": "Present", "value": present},
+                {"label": "Absent", "value": absent},
+                {"label": "Unmarked", "value": unmarked},
+            ],
+        }
+
+    if report_type == "monthly-attendance":
+        like_month = f"{month}-%"
+        query = """
+            SELECT s.student_code, s.name, COALESCE(b.name, 'Unassigned') AS batch_name,
+                   s.belt_rank,
+                   COALESCE(SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END), 0) AS present_days,
+                   COALESCE(SUM(CASE WHEN a.status = 'Absent' THEN 1 ELSE 0 END), 0) AS absent_days,
+                   COUNT(a.id) AS total_marked
+            FROM students s
+            LEFT JOIN batches b ON s.batch_id = b.id
+            LEFT JOIN attendance a ON a.student_id = s.id AND a.date LIKE ?
+            WHERE s.status = 'Active'
+        """
+        params = [like_month]
+        if batch_id is not None:
+            query += " AND s.batch_id = ?"
+            params.append(batch_id)
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (s.name LIKE ? OR s.student_code LIKE ?)"
+            params.extend([like, like])
+        query += " GROUP BY s.id ORDER BY s.student_code ASC"
+        rows = dict_rows(conn.execute(query, params).fetchall())
+        tot_p = sum(int(r["present_days"]) for r in rows)
+        tot_a = sum(int(r["absent_days"]) for r in rows)
+        tot_m = sum(int(r["total_marked"]) for r in rows)
+        avg_pct = round((tot_p / tot_m) * 100, 1) if tot_m > 0 else 0.0
+        table_rows = []
+        for r in rows:
+            m = int(r["total_marked"])
+            p = int(r["present_days"])
+            pct = f"{round((p / m) * 100, 1)}%" if m > 0 else "0.0%"
+            table_rows.append(
+                [r["student_code"], r["name"], r["batch_name"], p, int(r["absent_days"]), m, pct]
+            )
+        return {
+            "report_type": report_type,
+            "title": "Monthly Attendance Report",
+            "subtitle": f"Billing/Training Month: {month}",
+            "columns": ["Student ID", "Student Name", "Batch", "Present Days", "Absent Days", "Total Classes", "Attendance %"],
+            "rows": table_rows,
+            "summary": [
+                {"label": "Students", "value": len(rows)},
+                {"label": "Total Present", "value": tot_p},
+                {"label": "Total Absent", "value": tot_a},
+                {"label": "Average Attendance", "value": f"{avg_pct}%"},
+            ],
+        }
+
+    if report_type == "monthly-fees":
+        data = compute_monthly_fees_data(conn, month, batch_id, "All", search)
+        s = data["summary"]
+        return {
+            "report_type": report_type,
+            "title": "Monthly Fees Collection Report",
+            "subtitle": f"Billing Month: {month}",
+            "columns": [
+                "Student ID", "Student Name", "Batch", "Monthly Fee",
+                "Amount Paid", "Balance Due", "Status", "Receipt No",
+            ],
+            "rows": [
+                [
+                    r["student_code"], r["name"], r["batch_name"],
+                    f"{currency}{r['monthly_fee']:,.2f}",
+                    f"{currency}{r['amount_paid']:,.2f}",
+                    f"{currency}{r['balance']:,.2f}",
+                    r["status"], r["latest_receipt_no"] or "-",
+                ]
+                for r in data["records"]
+            ],
+            "summary": [
+                {"label": "Expected Total", "value": f"{currency}{s['total_expected']:,.2f}"},
+                {"label": "Collected", "value": f"{currency}{s['total_collected']:,.2f}"},
+                {"label": "Pending", "value": f"{currency}{s['total_pending']:,.2f}"},
+                {"label": "Paid / Pending", "value": f"{s['paid_count']} / {s['pending_count']}"},
+            ],
+        }
+
+    if report_type == "pending-fees":
+        data = compute_monthly_fees_data(conn, month, batch_id, "Pending", search)
+        s = data["summary"]
+        return {
+            "report_type": report_type,
+            "title": "Pending Fees Report",
+            "subtitle": f"Billing Month: {month}",
+            "columns": [
+                "Student ID", "Student Name", "Phone", "Batch",
+                "Monthly Fee", "Paid", "Pending Balance", "Status",
+            ],
+            "rows": [
+                [
+                    r["student_code"], r["name"], r["phone"], r["batch_name"],
+                    f"{currency}{r['monthly_fee']:,.2f}",
+                    f"{currency}{r['amount_paid']:,.2f}",
+                    f"{currency}{r['balance']:,.2f}",
+                    r["status"],
+                ]
+                for r in data["records"]
+            ],
+            "summary": [
+                {"label": "Pending Students", "value": len(data["records"])},
+                {"label": "Total Pending Amount", "value": f"{currency}{s['total_pending']:,.2f}"},
+                {"label": "Month Collected", "value": f"{currency}{s['total_collected']:,.2f}"},
+            ],
+        }
+
+    if report_type == "student-summary":
+        like_month = f"{month}-%"
+        query = """
+            SELECT s.id, s.student_code, s.name, s.age, s.belt_rank, s.joining_date,
+                   s.monthly_fee, COALESCE(b.name, 'Unassigned') AS batch_name
+            FROM students s
+            LEFT JOIN batches b ON s.batch_id = b.id
+            WHERE s.status = 'Active'
+        """
+        params = []
+        if batch_id is not None:
+            query += " AND s.batch_id = ?"
+            params.append(batch_id)
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (s.name LIKE ? OR s.student_code LIKE ?)"
+            params.extend([like, like])
+        query += " ORDER BY s.student_code ASC"
+        students = dict_rows(conn.execute(query, params).fetchall())
+        fees_map = {
+            r["student_id"]: r
+            for r in compute_monthly_fees_data(conn, month, batch_id, "All", search)["records"]
+        }
+
+        table_rows = []
+        pct_sum = 0.0
+        pct_count = 0
+        for stu in students:
+            att = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END) AS present
+                FROM attendance
+                WHERE student_id = ? AND date LIKE ?
+                """,
+                (stu["id"], like_month),
+            ).fetchone()
+            tot = int(att["total"] or 0)
+            pres = int(att["present"] or 0)
+            pct = round((pres / tot) * 100, 1) if tot > 0 else 0.0
+            if tot > 0:
+                pct_sum += pct
+                pct_count += 1
+            if pct >= 85:
+                perf = "Excellent"
+            elif pct >= 65:
+                perf = "Good"
+            elif tot == 0:
+                perf = "No Classes Marked"
+            else:
+                perf = "Needs Attention"
+
+            fee_info = fees_map.get(stu["id"], {})
+            fee_status = fee_info.get("status", "Pending")
+            table_rows.append(
+                [
+                    stu["student_code"],
+                    stu["name"],
+                    stu["batch_name"],
+                    stu["belt_rank"],
+                    f"{pres}/{tot}",
+                    f"{pct}%",
+                    perf,
+                    fee_status,
+                ]
+            )
+        avg_att = round(pct_sum / pct_count, 1) if pct_count > 0 else 0.0
+        return {
+            "report_type": report_type,
+            "title": "Student Performance & Attendance Summary",
+            "subtitle": f"Period: {month}",
+            "columns": [
+                "Student ID", "Student Name", "Batch", "Belt Rank",
+                "Classes Attended", "Attendance %", "Standing", "Fee Status",
+            ],
+            "rows": table_rows,
+            "summary": [
+                {"label": "Active Students", "value": len(students)},
+                {"label": "Avg Attendance", "value": f"{avg_pct_val}%" if (avg_pct_val := avg_att) >= 0 else "0%"},
+                {"label": "Period", "value": month},
+            ],
+        }
+
+    raise HTTPException(status_code=404, detail="Unknown report type.")
+
+
+@app.get("/api/reports/{report_type}")
+def get_report(
+    report_type: str,
+    att_date: str = Query(default_factory=lambda: date.today().isoformat(), alias="date"),
+    month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
+    batch_id: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        payload = build_report_payload(conn, report_type, att_date, month, batch_id, search)
+        payload["academy"] = get_settings_map(conn)
+        return payload
+    finally:
+        conn.close()
+
+
+@app.get("/api/reports/{report_type}/excel")
+def export_report_excel(
+    report_type: str,
+    att_date: str = Query(default_factory=lambda: date.today().isoformat(), alias="date"),
+    month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
+    batch_id: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+) -> StreamingResponse:
+    conn = get_connection()
+    try:
+        payload = build_report_payload(conn, report_type, att_date, month, batch_id, search)
+        settings = get_settings_map(conn)
+        stream = build_excel_report(
+            academy_name=settings.get("academy_name", "Karate Academy"),
+            title=payload["title"],
+            subtitle=payload["subtitle"],
+            columns=payload["columns"],
+            rows=payload["rows"],
+            summary_items=payload["summary"],
+        )
+        filename = f"{report_type}-{month if report_type != 'daily-attendance' else att_date}.xlsx"
+        return StreamingResponse(
+            stream,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    finally:
+        conn.close()
+
+
+# ---------------- FRONTEND STATIC SERVING ----------------
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
+        target = FRONTEND_DIST / full_path
+        if full_path and target.exists() and target.is_file():
+            return FileResponse(str(target))
+        return FileResponse(str(FRONTEND_DIST / "index.html"))
