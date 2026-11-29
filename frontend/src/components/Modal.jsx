@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
 export default function Modal({
@@ -11,16 +12,21 @@ export default function Modal({
 }) {
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKey = (e) => {
       if (e.key === "Escape") onClose?.();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4 overflow-y-auto"
       onClick={(e) => {
@@ -28,9 +34,9 @@ export default function Modal({
       }}
     >
       <div
-        className={`w-full ${maxWidth} rounded-2xl bg-white border border-zinc-200 shadow-2xl animate-scale-pop overflow-hidden my-auto`}
+        className={`w-full ${maxWidth} max-h-[calc(100vh-2rem)] flex flex-col rounded-2xl bg-white border border-zinc-200 shadow-2xl animate-scale-pop overflow-hidden my-auto`}
       >
-        <div className="flex items-start justify-between gap-4 px-6 py-4 bg-zinc-950 text-white border-b border-zinc-800">
+        <div className="flex items-start justify-between gap-4 px-6 py-4 bg-zinc-950 text-white border-b border-zinc-800 shrink-0">
           <div>
             <h3 className="text-lg font-bold tracking-tight">{title}</h3>
             {subtitle && (
@@ -46,8 +52,9 @@ export default function Modal({
             <X className="w-5 h-5" />
           </button>
         </div>
-        <div className="p-6 max-h-[80vh] overflow-y-auto">{children}</div>
+        <div className="p-6 overflow-y-auto flex-1">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

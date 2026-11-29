@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Minimize2, ShieldAlert, ChevronLeft, ChevronRight, Play, Pause } from "lucide-react";
 
 export default function FullScreenRules({ open, onClose, rules = [], academyName = "Karate Academy" }) {
@@ -62,7 +63,7 @@ export default function FullScreenRules({ open, onClose, rules = [], academyName
 
   const currentSpot = activeRules[spotIdx % Math.max(activeRules.length, 1)];
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[100] bg-zinc-950 text-white flex flex-col overflow-hidden select-none">
       {/* Subtle Crimson Top Bar */}
       <div className="h-2 w-full bg-gradient-to-r from-red-700 via-red-500 to-red-700 shrink-0" />
@@ -214,6 +215,7 @@ export default function FullScreenRules({ open, onClose, rules = [], academyName
         <span>RESPECT • DISCIPLINE • PERSEVERANCE • HONOR</span>
         <span>OSS!</span>
       </footer>
-    </div>
+    </div>,
+    document.body
   );
 }
