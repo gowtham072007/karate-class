@@ -290,14 +290,16 @@ export default function KataScorecardTab({
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenConfig}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-zinc-800 hover:bg-zinc-700 text-white cursor-pointer"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-red-500" />
-              Scoring Rules
-            </button>
+            {onOpenConfig && (
+              <button
+                type="button"
+                onClick={onOpenConfig}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-zinc-800 hover:bg-zinc-700 text-white cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-red-500" />
+                Scoring Rules
+              </button>
+            )}
             {editingId && (
               <button
                 type="button"

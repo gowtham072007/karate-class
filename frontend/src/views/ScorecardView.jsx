@@ -6,7 +6,8 @@ import KataScorecardTab from "./scorecard/KataScorecardTab";
 import KumiteScoreboardTab from "./scorecard/KumiteScoreboardTab";
 import ScorecardReportsTab from "./scorecard/ScorecardReportsTab";
 
-export default function ScorecardView({ academy = {}, notify }) {
+export default function ScorecardView({ academy = {}, userRole = "admin", notify }) {
+  const isMaster = userRole === "master_admin";
   const [tab, setTab] = useState("kata"); // kata | kumite | reports
   const [students, setStudents] = useState([]);
   const [config, setConfig] = useState({
@@ -118,17 +119,19 @@ export default function ScorecardView({ academy = {}, notify }) {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setConfigForm(config);
-              setConfigOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-white border border-zinc-300 hover:bg-zinc-100 text-zinc-800 cursor-pointer"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-red-600" />
-            Configure Rules
-          </button>
+          {isMaster && (
+            <button
+              type="button"
+              onClick={() => {
+                setConfigForm(config);
+                setConfigOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-white border border-zinc-300 hover:bg-zinc-100 text-zinc-800 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-red-600" />
+              Configure Rules
+            </button>
+          )}
         </div>
       </div>
 
@@ -137,10 +140,14 @@ export default function ScorecardView({ academy = {}, notify }) {
           students={students}
           config={config}
           academy={academy}
-          onOpenConfig={() => {
-            setConfigForm(config);
-            setConfigOpen(true);
-          }}
+          onOpenConfig={
+            isMaster
+              ? () => {
+                  setConfigForm(config);
+                  setConfigOpen(true);
+                }
+              : null
+          }
           notify={notify}
         />
       )}
@@ -150,10 +157,14 @@ export default function ScorecardView({ academy = {}, notify }) {
           students={students}
           config={config}
           academy={academy}
-          onOpenConfig={() => {
-            setConfigForm(config);
-            setConfigOpen(true);
-          }}
+          onOpenConfig={
+            isMaster
+              ? () => {
+                  setConfigForm(config);
+                  setConfigOpen(true);
+                }
+              : null
+          }
           notify={notify}
         />
       )}

@@ -158,3 +158,45 @@ class KumiteMatchCreate(BaseModel):
 
 class KumiteMatchUpdate(KumiteMatchCreate):
     pass
+
+
+class MasterSetupRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=60)
+    full_name: str = Field("Master Admin", min_length=1, max_length=100)
+    password: str = Field(..., min_length=6, max_length=128)
+    recovery_key: str = Field(..., min_length=4, max_length=80)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=60)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class ForgotPasswordRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=60)
+    recovery_key: str = Field(..., min_length=1, max_length=80)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class MasterProfileUpdate(BaseModel):
+    username: str = Field(..., min_length=3, max_length=60)
+    full_name: str = Field(..., min_length=1, max_length=100)
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: Optional[str] = Field(None, min_length=6, max_length=128)
+    new_recovery_key: Optional[str] = Field(None, min_length=4, max_length=80)
+
+
+class AdminAccountCreate(BaseModel):
+    username: str = Field(..., min_length=3, max_length=60)
+    full_name: str = Field(..., min_length=1, max_length=100)
+    password: str = Field(..., min_length=6, max_length=128)
+    recovery_key: str = Field("", max_length=80)
+    is_active: bool = True
+
+
+class AdminAccountUpdate(BaseModel):
+    username: str = Field(..., min_length=3, max_length=60)
+    full_name: str = Field(..., min_length=1, max_length=100)
+    password: Optional[str] = Field(None, max_length=128)
+    recovery_key: Optional[str] = Field(None, max_length=80)
+    is_active: bool = True

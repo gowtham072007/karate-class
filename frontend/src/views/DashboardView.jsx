@@ -388,6 +388,70 @@ export default function DashboardView({
           </table>
         </div>
       </div>
+
+      {/* Master Admin Only: Admin Oversight & Recent Activity */}
+      {data?.master_overview && (
+        <div className="rounded-2xl bg-white border border-zinc-200 p-5 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-zinc-950">
+                Master Admin Oversight — Admin Accounts Activity
+              </h3>
+              <p className="text-xs text-zinc-500">
+                {data.master_overview.active_admins} active / {data.master_overview.total_admins} total Admin accounts
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate("admins")}
+              className="text-xs font-semibold text-red-600 hover:text-red-700 flex items-center gap-1 cursor-pointer"
+            >
+              Manage Admin Accounts <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead>
+                <tr className="border-b border-zinc-200 text-xs uppercase text-zinc-500">
+                  <th className="py-2.5 px-3 font-semibold">Module</th>
+                  <th className="py-2.5 px-3 font-semibold">Record</th>
+                  <th className="py-2.5 px-3 font-semibold">Entered By Admin</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Timestamp</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {data.master_overview.admin_activity.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-6 text-center text-zinc-500 font-medium">
+                      No Data Available
+                    </td>
+                  </tr>
+                ) : (
+                  data.master_overview.admin_activity.map((act, idx) => (
+                    <tr key={idx} className="hover:bg-zinc-50">
+                      <td className="py-2.5 px-3">
+                        <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-zinc-100 text-zinc-800">
+                          {act.module}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-zinc-900">
+                        {act.item}
+                      </td>
+                      <td className="py-2.5 px-3 text-red-600 font-semibold text-xs">
+                        {act.admin_name}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-xs text-zinc-500">
+                        {act.created_at}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

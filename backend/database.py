@@ -1,10 +1,31 @@
 import os
+import secrets
 import sqlite3
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 DB_PATH = Path(os.environ.get("KARATE_DB_PATH", str(DATA_DIR / "karate_academy.db")))
+
+AUDIT_TABLES = [
+    "batches",
+    "students",
+    "attendance",
+    "fee_payments",
+    "timetable",
+    "class_rules",
+    "kata_scores",
+    "kumite_matches",
+]
+
+AUDIT_COLUMNS = [
+    ("created_by_role", "TEXT NOT NULL DEFAULT ''"),
+    ("created_by_id", "INTEGER"),
+    ("created_by_name", "TEXT NOT NULL DEFAULT ''"),
+    ("updated_by_role", "TEXT NOT NULL DEFAULT ''"),
+    ("updated_by_id", "INTEGER"),
+    ("updated_by_name", "TEXT NOT NULL DEFAULT ''"),
+]
 
 
 def get_connection() -> sqlite3.Connection:
@@ -16,6 +37,18 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
+def _ensure_audit_columns(conn: sqlite3.Connection) -> None:
+    """Safely add created_by / updated_by audit columns to existing tables without losing data."""
+    for table in AUDIT_TABLES:
+        existing_cols = {
+            row["name"]
+            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        for col_name, col_def in AUDIT_COLUMNS:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
+
+
 def init_db() -> None:
     conn = get_connection()
     try:
@@ -24,6 +57,32 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS academy_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS master_admin (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                username TEXT NOT NULL UNIQUE,
+                full_name TEXT NOT NULL DEFAULT 'Master Admin',
+                password_hash TEXT NOT NULL,
+                recovery_key_hash TEXT NOT NULL,
+                token_version INTEGER NOT NULL DEFAULT 1,
+                last_login_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS admin_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                full_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                recovery_key_hash TEXT NOT NULL DEFAULT '',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                token_version INTEGER NOT NULL DEFAULT 1,
+                created_by_master_id INTEGER REFERENCES master_admin(id) ON DELETE SET NULL,
+                last_login_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
             CREATE TABLE IF NOT EXISTS batches (
@@ -159,7 +218,9 @@ def init_db() -> None:
             """
         )
 
-        # Ensure default empty settings keys exist without inserting any sample data
+        _ensure_audit_columns(conn)
+
+        # Ensure default empty settings keys & JWT secret exist without inserting sample data
         default_settings = [
             ("academy_name", "Karate Academy"),
             ("academy_subtitle", ""),
@@ -173,6 +234,7 @@ def init_db() -> None:
             ("kumite_mercy_spread", "8"),
             ("kumite_max_penalties", "4"),
             ("kumite_use_senshu", "1"),
+            ("jwt_secret", os.environ.get("KARATE_JWT_SECRET") or secrets.token_hex(32)),
         ]
         conn.executemany(
             "INSERT OR IGNORE INTO academy_settings (key, value) VALUES (?, ?)",

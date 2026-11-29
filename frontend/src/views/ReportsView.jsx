@@ -155,20 +155,23 @@ export default function ReportsView({ batches, notify }) {
     notify("PDF report exported");
   };
 
-  const handleExportExcel = () => {
-    const url = api.getReportExcelUrl(reportType, {
-      date: attDate,
-      month,
-      batch_id: batchId,
-      search,
-    });
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${reportType}.xlsx`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    notify("Excel (.xlsx) report download started");
+  const handleExportExcel = async () => {
+    try {
+      const periodTag = activeTab.usesDate ? attDate : month;
+      await api.downloadReportExcel(
+        reportType,
+        {
+          date: attDate,
+          month,
+          batch_id: batchId,
+          search,
+        },
+        `${reportType}-${periodTag}.xlsx`
+      );
+      notify("Excel (.xlsx) report downloaded");
+    } catch (err) {
+      notify(err.message, "error");
+    }
   };
 
   return (

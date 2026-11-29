@@ -37,7 +37,15 @@ const emptyStudentForm = {
   notes: "",
 };
 
-export default function StudentsView({ batches, onRefreshBatches, currency = "â‚¹", notify, onDataChanged }) {
+export default function StudentsView({
+  batches,
+  onRefreshBatches,
+  currency = "â‚¹",
+  userRole = "admin",
+  notify,
+  onDataChanged,
+}) {
+  const isMaster = userRole === "master_admin";
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -323,19 +331,20 @@ export default function StudentsView({ batches, onRefreshBatches, currency = "â‚
                 <th className="py-3.5 px-4 font-semibold">Joining Date</th>
                 <th className="py-3.5 px-4 font-semibold">Monthly Fee</th>
                 <th className="py-3.5 px-4 font-semibold">Status</th>
+                {isMaster && <th className="py-3.5 px-4 font-semibold">Entered By</th>}
                 <th className="py-3.5 px-4 font-semibold text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-zinc-400">
+                  <td colSpan={isMaster ? 10 : 9} className="py-10 text-center text-zinc-400">
                     Loading students...
                   </td>
                 </tr>
               ) : students.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-zinc-500 font-medium">
+                  <td colSpan={isMaster ? 10 : 9} className="py-10 text-center text-zinc-500 font-medium">
                     No Data Available
                   </td>
                 </tr>
@@ -375,6 +384,11 @@ export default function StudentsView({ batches, onRefreshBatches, currency = "â‚
                         {stu.status}
                       </span>
                     </td>
+                    {isMaster && (
+                      <td className="py-3 px-4 text-xs text-zinc-500">
+                        {stu.created_by_name || "-"}
+                      </td>
+                    )}
                     <td className="py-3 px-4">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
@@ -393,14 +407,16 @@ export default function StudentsView({ batches, onRefreshBatches, currency = "â‚
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(stu)}
-                          title="Delete Student"
-                          className="p-1.5 rounded-lg text-zinc-600 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {isMaster && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(stu)}
+                            title="Delete Student"
+                            className="p-1.5 rounded-lg text-zinc-600 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -826,13 +842,15 @@ export default function StudentsView({ batches, onRefreshBatches, currency = "â‚
                 >
                   <Edit2 className="w-4 h-4" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setDeleteBatchTarget(b)}
-                  className="p-1.5 rounded-lg text-zinc-600 hover:text-red-600 hover:bg-red-50 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {isMaster && (
+                  <button
+                    type="button"
+                    onClick={() => setDeleteBatchTarget(b)}
+                    className="p-1.5 rounded-lg text-zinc-600 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             </div>
           )))}

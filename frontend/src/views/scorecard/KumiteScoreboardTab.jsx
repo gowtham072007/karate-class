@@ -432,14 +432,16 @@ export default function KumiteScoreboardTab({
               />
               Confirm before adding points
             </label>
-            <button
-              type="button"
-              onClick={onOpenConfig}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-zinc-950 text-white hover:bg-zinc-800 cursor-pointer"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-red-500" />
-              Rules (Spread: {mercySpread} • Max Pen: {maxPenalties})
-            </button>
+            {onOpenConfig && (
+              <button
+                type="button"
+                onClick={onOpenConfig}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-zinc-950 text-white hover:bg-zinc-800 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-red-500" />
+                Rules (Spread: {mercySpread} • Max Pen: {maxPenalties})
+              </button>
+            )}
           </div>
         </div>
 

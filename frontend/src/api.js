@@ -1,13 +1,46 @@
 const API_BASE = "/api";
 
+const TOKEN_KEY = "karate_auth_token";
+let onUnauthorizedHandler = null;
+
+export function setUnauthorizedHandler(fn) {
+  onUnauthorizedHandler = fn;
+}
+
+export function getAuthToken() {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 async function request(path, options = {}) {
+  const token = getAuthToken();
+  const headers = {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(options.headers || {}),
+  };
+
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
     ...options,
+    headers,
   });
+
+  if (res.status === 401 && !options.skipAuthRedirect) {
+    setAuthToken("");
+    onUnauthorizedHandler?.();
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
@@ -37,6 +70,50 @@ function buildQuery(params = {}) {
 }
 
 export const api = {
+  // Auth
+  getAuthStatus: () => request("/auth/status", { skipAuthRedirect: true }),
+  masterSetup: (data) =>
+    request("/auth/master-setup", {
+      method: "POST",
+      body: JSON.stringify(data),
+      skipAuthRedirect: true,
+    }),
+  masterLogin: (data) =>
+    request("/auth/master-login", {
+      method: "POST",
+      body: JSON.stringify(data),
+      skipAuthRedirect: true,
+    }),
+  adminLogin: (data) =>
+    request("/auth/admin-login", {
+      method: "POST",
+      body: JSON.stringify(data),
+      skipAuthRedirect: true,
+    }),
+  masterForgotPassword: (data) =>
+    request("/auth/master-forgot-password", {
+      method: "POST",
+      body: JSON.stringify(data),
+      skipAuthRedirect: true,
+    }),
+  adminForgotPassword: (data) =>
+    request("/auth/admin-forgot-password", {
+      method: "POST",
+      body: JSON.stringify(data),
+      skipAuthRedirect: true,
+    }),
+  getMe: () => request("/auth/me"),
+  updateMasterProfile: (data) =>
+    request("/auth/master-profile", { method: "PUT", body: JSON.stringify(data) }),
+
+  // Master-only Admin Accounts
+  getAdminAccounts: () => request("/admin-accounts"),
+  createAdminAccount: (data) =>
+    request("/admin-accounts", { method: "POST", body: JSON.stringify(data) }),
+  updateAdminAccount: (id, data) =>
+    request(`/admin-accounts/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteAdminAccount: (id) => request(`/admin-accounts/${id}`, { method: "DELETE" }),
+
   getDashboard: () => request("/dashboard"),
   getSettings: () => request("/settings"),
   updateSettings: (data) =>
@@ -97,8 +174,24 @@ export const api = {
 
   // Reports
   getReport: (type, params) => request(`/reports/${type}${buildQuery(params)}`),
-  getReportExcelUrl: (type, params) =>
-    `${API_BASE}/reports/${type}/excel${buildQuery(params)}`,
+  downloadReportExcel: async (type, params, filename) => {
+    const token = getAuthToken();
+    const res = await fetch(`${API_BASE}/reports/${type}/excel${buildQuery(params)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new Error(`Export failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename || `${type}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  },
 
   // Scorecard (Kata & Kumite)
   getScorecardConfig: () => request("/scorecard/config"),

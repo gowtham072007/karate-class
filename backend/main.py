@@ -3,25 +3,38 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from .auth import (
+    create_access_token,
+    hash_secret,
+    require_any_admin,
+    require_master_admin,
+    verify_secret,
+)
 from .database import get_connection, init_db
 from .excel_export import build_excel_report
 from .models import (
     AcademySettingsUpdate,
+    AdminAccountCreate,
+    AdminAccountUpdate,
     AttendanceBulkMark,
     BatchCreate,
     BatchUpdate,
     ClassRuleCreate,
     ClassRuleUpdate,
     FeePaymentCreate,
+    ForgotPasswordRequest,
     KataScoreCreate,
     KataScoreUpdate,
     KumiteMatchCreate,
     KumiteMatchUpdate,
+    LoginRequest,
+    MasterProfileUpdate,
+    MasterSetupRequest,
     ScorecardConfigUpdate,
     StudentCreate,
     StudentFeeSet,
@@ -62,8 +75,14 @@ def dict_rows(rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
 
 
 def get_settings_map(conn: sqlite3.Connection) -> Dict[str, str]:
-    rows = conn.execute("SELECT key, value FROM academy_settings").fetchall()
+    rows = conn.execute(
+        "SELECT key, value FROM academy_settings WHERE key != 'jwt_secret'"
+    ).fetchall()
     return {r["key"]: r["value"] for r in rows}
+
+
+def actor_label(actor: Dict[str, Any]) -> str:
+    return f"{actor['full_name']} (@{actor['username']})"
 
 
 def generate_next_student_code(conn: sqlite3.Connection) -> str:
@@ -225,8 +244,467 @@ def health() -> Dict[str, str]:
     return {"status": "ok"}
 
 
+# ---------------- AUTHENTICATION & ADMIN ACCOUNTS ----------------
+@app.get("/api/auth/status")
+def auth_status() -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        master = conn.execute("SELECT id FROM master_admin LIMIT 1").fetchone()
+        settings = get_settings_map(conn)
+        return {
+            "master_configured": master is not None,
+            "academy_name": settings.get("academy_name", "Karate Academy"),
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/auth/master-setup", status_code=201)
+def setup_master_admin(payload: MasterSetupRequest) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        existing = conn.execute("SELECT id FROM master_admin LIMIT 1").fetchone()
+        if existing is not None:
+            raise HTTPException(
+                status_code=403,
+                detail="Master Admin already exists. Only one Master Admin account is permitted.",
+            )
+        username = payload.username.strip()
+        full_name = payload.full_name.strip() or "Master Admin"
+        pwd_hash = hash_secret(payload.password)
+        rec_hash = hash_secret(payload.recovery_key.strip())
+        conn.execute(
+            """
+            INSERT INTO master_admin (id, username, full_name, password_hash, recovery_key_hash, last_login_at)
+            VALUES (1, ?, ?, ?, ?, datetime('now'))
+            """,
+            (username, full_name, pwd_hash, rec_hash),
+        )
+        conn.commit()
+        token = create_access_token(conn, 1, "master_admin", username, full_name, 1)
+        return {
+            "token": token,
+            "user": {
+                "id": 1,
+                "role": "master_admin",
+                "username": username,
+                "full_name": full_name,
+            },
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/auth/master-login")
+def master_login(payload: LoginRequest) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM master_admin WHERE username = ?",
+            (payload.username.strip(),),
+        ).fetchone()
+        if not row or not verify_secret(payload.password, row["password_hash"]):
+            raise HTTPException(
+                status_code=401, detail="Invalid Master Admin username or password."
+            )
+        conn.execute(
+            "UPDATE master_admin SET last_login_at = datetime('now') WHERE id = ?",
+            (row["id"],),
+        )
+        conn.commit()
+        token = create_access_token(
+            conn,
+            int(row["id"]),
+            "master_admin",
+            row["username"],
+            row["full_name"],
+            int(row["token_version"]),
+        )
+        return {
+            "token": token,
+            "user": {
+                "id": int(row["id"]),
+                "role": "master_admin",
+                "username": row["username"],
+                "full_name": row["full_name"],
+            },
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/auth/admin-login")
+def admin_login(payload: LoginRequest) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM admin_accounts WHERE username = ?",
+            (payload.username.strip(),),
+        ).fetchone()
+        if not row or not verify_secret(payload.password, row["password_hash"]):
+            raise HTTPException(
+                status_code=401, detail="Invalid Admin username or password."
+            )
+        if not row["is_active"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Your Admin account is disabled. Please contact the Master Admin.",
+            )
+        conn.execute(
+            "UPDATE admin_accounts SET last_login_at = datetime('now') WHERE id = ?",
+            (row["id"],),
+        )
+        conn.commit()
+        token = create_access_token(
+            conn,
+            int(row["id"]),
+            "admin",
+            row["username"],
+            row["full_name"],
+            int(row["token_version"]),
+        )
+        return {
+            "token": token,
+            "user": {
+                "id": int(row["id"]),
+                "role": "admin",
+                "username": row["username"],
+                "full_name": row["full_name"],
+            },
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/auth/master-forgot-password")
+def master_forgot_password(payload: ForgotPasswordRequest) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM master_admin WHERE username = ?",
+            (payload.username.strip(),),
+        ).fetchone()
+        if not row or not verify_secret(payload.recovery_key.strip(), row["recovery_key_hash"]):
+            raise HTTPException(
+                status_code=400, detail="Invalid Master Admin username or recovery key."
+            )
+        new_hash = hash_secret(payload.new_password)
+        conn.execute(
+            """
+            UPDATE master_admin
+            SET password_hash = ?, token_version = token_version + 1, updated_at = datetime('now')
+            WHERE id = ?
+            """,
+            (new_hash, row["id"]),
+        )
+        conn.commit()
+        return {"message": "Master Admin password has been reset. You may now log in."}
+    finally:
+        conn.close()
+
+
+@app.post("/api/auth/admin-forgot-password")
+def admin_forgot_password(payload: ForgotPasswordRequest) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM admin_accounts WHERE username = ?",
+            (payload.username.strip(),),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=400, detail="Invalid Admin username or recovery key.")
+        if not row["recovery_key_hash"]:
+            raise HTTPException(
+                status_code=400,
+                detail="No recovery key is set on this Admin account. Please contact Master Admin to reset your password.",
+            )
+        if not verify_secret(payload.recovery_key.strip(), row["recovery_key_hash"]):
+            raise HTTPException(status_code=400, detail="Invalid Admin username or recovery key.")
+        new_hash = hash_secret(payload.new_password)
+        conn.execute(
+            """
+            UPDATE admin_accounts
+            SET password_hash = ?, token_version = token_version + 1, updated_at = datetime('now')
+            WHERE id = ?
+            """,
+            (new_hash, row["id"]),
+        )
+        conn.commit()
+        return {"message": "Admin password has been reset. You may now log in."}
+    finally:
+        conn.close()
+
+
+@app.get("/api/auth/me")
+def get_me(actor: Dict[str, Any] = Depends(require_any_admin)) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        settings = get_settings_map(conn)
+        return {
+            "user": actor,
+            "academy": {
+                "academy_name": settings.get("academy_name", "Karate Academy"),
+                "academy_subtitle": settings.get("academy_subtitle", ""),
+                "academy_phone": settings.get("academy_phone", ""),
+                "academy_address": settings.get("academy_address", ""),
+                "currency_symbol": settings.get("currency_symbol", "₹"),
+            },
+            "scorecard_config": get_scorecard_config_dict(conn),
+        }
+    finally:
+        conn.close()
+
+
+@app.put("/api/auth/master-profile")
+def update_master_profile(
+    payload: MasterProfileUpdate,
+    actor: Dict[str, Any] = Depends(require_master_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM master_admin WHERE id = ?", (actor["id"],)
+        ).fetchone()
+        if not row or not verify_secret(payload.current_password, row["password_hash"]):
+            raise HTTPException(status_code=400, detail="Current password is incorrect.")
+
+        new_username = payload.username.strip()
+        conflict = conn.execute(
+            "SELECT id FROM admin_accounts WHERE username = ?", (new_username,)
+        ).fetchone()
+        if conflict:
+            raise HTTPException(
+                status_code=400, detail="Username is already used by an Admin account."
+            )
+
+        pwd_hash = (
+            hash_secret(payload.new_password)
+            if payload.new_password
+            else row["password_hash"]
+        )
+        rec_hash = (
+            hash_secret(payload.new_recovery_key.strip())
+            if payload.new_recovery_key
+            else row["recovery_key_hash"]
+        )
+        new_tv = int(row["token_version"]) + (1 if payload.new_password else 0)
+        new_full = payload.full_name.strip()
+
+        conn.execute(
+            """
+            UPDATE master_admin
+            SET username = ?, full_name = ?, password_hash = ?, recovery_key_hash = ?,
+                token_version = ?, updated_at = datetime('now')
+            WHERE id = ?
+            """,
+            (new_username, new_full, pwd_hash, rec_hash, new_tv, row["id"]),
+        )
+        conn.commit()
+        token = create_access_token(
+            conn, int(row["id"]), "master_admin", new_username, new_full, new_tv
+        )
+        return {
+            "token": token,
+            "user": {
+                "id": int(row["id"]),
+                "role": "master_admin",
+                "username": new_username,
+                "full_name": new_full,
+            },
+        }
+    finally:
+        conn.close()
+
+
+@app.get("/api/admin-accounts")
+def list_admin_accounts(
+    actor: Dict[str, Any] = Depends(require_master_admin),
+) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    try:
+        rows = dict_rows(
+            conn.execute(
+                """
+                SELECT id, username, full_name, is_active, last_login_at, created_at, updated_at,
+                       CASE WHEN recovery_key_hash != '' THEN 1 ELSE 0 END AS has_recovery_key
+                FROM admin_accounts
+                ORDER BY id DESC
+                """
+            ).fetchall()
+        )
+        for r in rows:
+            aid = r["id"]
+            r["records_created"] = (
+                conn.execute(
+                    "SELECT COUNT(*) FROM students WHERE created_by_role = 'admin' AND created_by_id = ?",
+                    (aid,),
+                ).fetchone()[0]
+                + conn.execute(
+                    "SELECT COUNT(*) FROM fee_payments WHERE created_by_role = 'admin' AND created_by_id = ?",
+                    (aid,),
+                ).fetchone()[0]
+                + conn.execute(
+                    "SELECT COUNT(*) FROM kata_scores WHERE created_by_role = 'admin' AND created_by_id = ?",
+                    (aid,),
+                ).fetchone()[0]
+                + conn.execute(
+                    "SELECT COUNT(*) FROM kumite_matches WHERE created_by_role = 'admin' AND created_by_id = ?",
+                    (aid,),
+                ).fetchone()[0]
+            )
+        return rows
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin-accounts", status_code=201)
+def create_admin_account(
+    payload: AdminAccountCreate,
+    actor: Dict[str, Any] = Depends(require_master_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        uname = payload.username.strip()
+        m_conflict = conn.execute(
+            "SELECT id FROM master_admin WHERE username = ?", (uname,)
+        ).fetchone()
+        if m_conflict:
+            raise HTTPException(
+                status_code=400, detail="Username is reserved by Master Admin."
+            )
+
+        pwd_hash = hash_secret(payload.password)
+        rec_hash = (
+            hash_secret(payload.recovery_key.strip())
+            if payload.recovery_key and payload.recovery_key.strip()
+            else ""
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO admin_accounts (
+                username, full_name, password_hash, recovery_key_hash,
+                is_active, created_by_master_id
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uname,
+                payload.full_name.strip(),
+                pwd_hash,
+                rec_hash,
+                1 if payload.is_active else 0,
+                actor["id"],
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT id, username, full_name, is_active, last_login_at, created_at, updated_at,
+                   CASE WHEN recovery_key_hash != '' THEN 1 ELSE 0 END AS has_recovery_key
+            FROM admin_accounts WHERE id = ?
+            """,
+            (cur.lastrowid,),
+        ).fetchone()
+        res = dict(row)
+        res["records_created"] = 0
+        return res
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=400, detail="Admin username already exists.")
+    finally:
+        conn.close()
+
+
+@app.put("/api/admin-accounts/{admin_id}")
+def update_admin_account(
+    admin_id: int,
+    payload: AdminAccountUpdate,
+    actor: Dict[str, Any] = Depends(require_master_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        existing = conn.execute(
+            "SELECT * FROM admin_accounts WHERE id = ?", (admin_id,)
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Admin account not found.")
+
+        uname = payload.username.strip()
+        m_conflict = conn.execute(
+            "SELECT id FROM master_admin WHERE username = ?", (uname,)
+        ).fetchone()
+        if m_conflict:
+            raise HTTPException(
+                status_code=400, detail="Username is reserved by Master Admin."
+            )
+
+        pwd_hash = existing["password_hash"]
+        bump_tv = 0
+        if payload.password and payload.password.strip():
+            if len(payload.password.strip()) < 6:
+                raise HTTPException(
+                    status_code=400, detail="Password must be at least 6 characters."
+                )
+            pwd_hash = hash_secret(payload.password.strip())
+            bump_tv = 1
+        if not payload.is_active:
+            bump_tv = 1
+
+        rec_hash = existing["recovery_key_hash"]
+        if payload.recovery_key is not None and payload.recovery_key.strip() != "":
+            rec_hash = hash_secret(payload.recovery_key.strip())
+
+        conn.execute(
+            """
+            UPDATE admin_accounts SET
+                username = ?, full_name = ?, password_hash = ?, recovery_key_hash = ?,
+                is_active = ?, token_version = token_version + ?, updated_at = datetime('now')
+            WHERE id = ?
+            """,
+            (
+                uname,
+                payload.full_name.strip(),
+                pwd_hash,
+                rec_hash,
+                1 if payload.is_active else 0,
+                bump_tv,
+                admin_id,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT id, username, full_name, is_active, last_login_at, created_at, updated_at,
+                   CASE WHEN recovery_key_hash != '' THEN 1 ELSE 0 END AS has_recovery_key
+            FROM admin_accounts WHERE id = ?
+            """,
+            (admin_id,),
+        ).fetchone()
+        return dict(row)
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=400, detail="Admin username already exists.")
+    finally:
+        conn.close()
+
+
+@app.delete("/api/admin-accounts/{admin_id}")
+def delete_admin_account(
+    admin_id: int,
+    actor: Dict[str, Any] = Depends(require_master_admin),
+) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        cur = conn.execute("DELETE FROM admin_accounts WHERE id = ?", (admin_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Admin account not found.")
+        return {"message": "Admin account deleted"}
+    finally:
+        conn.close()
+
+
 @app.get("/api/settings")
-def get_settings() -> Dict[str, str]:
+def get_settings(
+    actor: Dict[str, Any] = Depends(require_master_admin),
+) -> Dict[str, str]:
     conn = get_connection()
     try:
         return get_settings_map(conn)
@@ -235,7 +713,10 @@ def get_settings() -> Dict[str, str]:
 
 
 @app.put("/api/settings")
-def update_settings(payload: AcademySettingsUpdate) -> Dict[str, str]:
+def update_settings(
+    payload: AcademySettingsUpdate,
+    actor: Dict[str, Any] = Depends(require_master_admin),
+) -> Dict[str, str]:
     conn = get_connection()
     try:
         pairs = [
@@ -259,7 +740,10 @@ def update_settings(payload: AcademySettingsUpdate) -> Dict[str, str]:
 
 
 @app.get("/api/dashboard")
-def get_dashboard() -> Dict[str, Any]:
+def get_dashboard(
+    created_by_admin_id: Optional[int] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         today = date.today()
@@ -373,7 +857,17 @@ def get_dashboard() -> Dict[str, Any]:
             ).fetchall()
         )
 
-        return {
+        all_settings = get_settings_map(conn)
+        safe_settings = {
+            "academy_name": all_settings.get("academy_name", "Karate Academy"),
+            "academy_subtitle": all_settings.get("academy_subtitle", ""),
+            "academy_phone": all_settings.get("academy_phone", ""),
+            "academy_address": all_settings.get("academy_address", ""),
+            "currency_symbol": all_settings.get("currency_symbol", "₹"),
+        }
+
+        payload: Dict[str, Any] = {
+            "role": actor["role"],
             "stats": {
                 "total_students": total_students,
                 "active_students": active_students,
@@ -394,15 +888,49 @@ def get_dashboard() -> Dict[str, Any]:
             "attendance_trend": trend,
             "fee_chart": fee_chart,
             "recent_payments": recent_payments,
-            "settings": get_settings_map(conn),
+            "settings": all_settings if actor["role"] == "master_admin" else safe_settings,
         }
+
+        if actor["role"] == "master_admin":
+            total_admins = conn.execute("SELECT COUNT(*) FROM admin_accounts").fetchone()[0]
+            active_admins = conn.execute(
+                "SELECT COUNT(*) FROM admin_accounts WHERE is_active = 1"
+            ).fetchone()[0]
+            admin_activity = dict_rows(
+                conn.execute(
+                    """
+                    SELECT 'Student' AS module, name AS item, created_by_name AS admin_name, created_at
+                    FROM students WHERE created_by_role = 'admin'
+                    UNION ALL
+                    SELECT 'Fee Payment' AS module, receipt_no AS item, created_by_name AS admin_name, created_at
+                    FROM fee_payments WHERE created_by_role = 'admin'
+                    UNION ALL
+                    SELECT 'Kata Score' AS module, competition_name AS item, created_by_name AS admin_name, created_at
+                    FROM kata_scores WHERE created_by_role = 'admin'
+                    UNION ALL
+                    SELECT 'Kumite Match' AS module, competition_name AS item, created_by_name AS admin_name, created_at
+                    FROM kumite_matches WHERE created_by_role = 'admin'
+                    ORDER BY created_at DESC
+                    LIMIT 8
+                    """
+                ).fetchall()
+            )
+            payload["master_overview"] = {
+                "total_admins": total_admins,
+                "active_admins": active_admins,
+                "admin_activity": admin_activity,
+            }
+
+        return payload
     finally:
         conn.close()
 
 
 # ---------------- BATCHES ----------------
 @app.get("/api/batches")
-def list_batches() -> List[Dict[str, Any]]:
+def list_batches(
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
         rows = conn.execute(
@@ -419,12 +947,32 @@ def list_batches() -> List[Dict[str, Any]]:
 
 
 @app.post("/api/batches", status_code=201)
-def create_batch(payload: BatchCreate) -> Dict[str, Any]:
+def create_batch(
+    payload: BatchCreate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
+        lbl = actor_label(actor)
         cur = conn.execute(
-            "INSERT INTO batches (name, description, default_fee) VALUES (?, ?, ?)",
-            (payload.name.strip(), payload.description.strip(), payload.default_fee),
+            """
+            INSERT INTO batches (
+                name, description, default_fee,
+                created_by_role, created_by_id, created_by_name,
+                updated_by_role, updated_by_id, updated_by_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.name.strip(),
+                payload.description.strip(),
+                payload.default_fee,
+                actor["role"],
+                actor["id"],
+                lbl,
+                actor["role"],
+                actor["id"],
+                lbl,
+            ),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM batches WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -436,15 +984,32 @@ def create_batch(payload: BatchCreate) -> Dict[str, Any]:
 
 
 @app.put("/api/batches/{batch_id}")
-def update_batch(batch_id: int, payload: BatchUpdate) -> Dict[str, Any]:
+def update_batch(
+    batch_id: int,
+    payload: BatchUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         existing = conn.execute("SELECT id FROM batches WHERE id = ?", (batch_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Batch not found.")
         conn.execute(
-            "UPDATE batches SET name = ?, description = ?, default_fee = ? WHERE id = ?",
-            (payload.name.strip(), payload.description.strip(), payload.default_fee, batch_id),
+            """
+            UPDATE batches
+            SET name = ?, description = ?, default_fee = ?,
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (
+                payload.name.strip(),
+                payload.description.strip(),
+                payload.default_fee,
+                actor["role"],
+                actor["id"],
+                actor_label(actor),
+                batch_id,
+            ),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
@@ -456,7 +1021,10 @@ def update_batch(batch_id: int, payload: BatchUpdate) -> Dict[str, Any]:
 
 
 @app.delete("/api/batches/{batch_id}")
-def delete_batch(batch_id: int) -> Dict[str, str]:
+def delete_batch(
+    batch_id: int,
+    actor: Dict[str, Any] = Depends(require_master_admin),
+) -> Dict[str, str]:
     conn = get_connection()
     try:
         cur = conn.execute("DELETE FROM batches WHERE id = ?", (batch_id,))
@@ -470,7 +1038,9 @@ def delete_batch(batch_id: int) -> Dict[str, str]:
 
 # ---------------- STUDENTS ----------------
 @app.get("/api/students/next-code")
-def next_student_code() -> Dict[str, str]:
+def next_student_code(
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
     conn = get_connection()
     try:
         return {"student_code": generate_next_student_code(conn)}
@@ -484,6 +1054,8 @@ def list_students(
     batch_id: Optional[int] = Query(None),
     gender: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
+    created_by_admin_id: Optional[int] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
@@ -507,6 +1079,9 @@ def list_students(
         if status and status != "All":
             query += " AND s.status = ?"
             params.append(status)
+        if created_by_admin_id is not None and actor["role"] == "master_admin":
+            query += " AND s.created_by_role = 'admin' AND s.created_by_id = ?"
+            params.append(created_by_admin_id)
 
         query += " ORDER BY s.id DESC"
         return dict_rows(conn.execute(query, params).fetchall())
@@ -515,7 +1090,10 @@ def list_students(
 
 
 @app.get("/api/students/{student_id}")
-def get_student_detail(student_id: int) -> Dict[str, Any]:
+def get_student_detail(
+    student_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         student = conn.execute(
@@ -585,7 +1163,10 @@ def get_student_detail(student_id: int) -> Dict[str, Any]:
 
 
 @app.post("/api/students", status_code=201)
-def create_student(payload: StudentCreate) -> Dict[str, Any]:
+def create_student(
+    payload: StudentCreate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         code = (
@@ -593,12 +1174,15 @@ def create_student(payload: StudentCreate) -> Dict[str, Any]:
             if payload.student_code and payload.student_code.strip()
             else generate_next_student_code(conn)
         )
+        lbl = actor_label(actor)
         cur = conn.execute(
             """
             INSERT INTO students (
                 student_code, name, age, gender, phone, address, joining_date,
-                batch_id, belt_rank, monthly_fee, status, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                batch_id, belt_rank, monthly_fee, status, notes,
+                created_by_role, created_by_id, created_by_name,
+                updated_by_role, updated_by_id, updated_by_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 code,
@@ -613,6 +1197,12 @@ def create_student(payload: StudentCreate) -> Dict[str, Any]:
                 payload.monthly_fee,
                 payload.status,
                 payload.notes.strip(),
+                actor["role"],
+                actor["id"],
+                lbl,
+                actor["role"],
+                actor["id"],
+                lbl,
             ),
         )
         conn.commit()
@@ -634,7 +1224,11 @@ def create_student(payload: StudentCreate) -> Dict[str, Any]:
 
 
 @app.put("/api/students/{student_id}")
-def update_student(student_id: int, payload: StudentUpdate) -> Dict[str, Any]:
+def update_student(
+    student_id: int,
+    payload: StudentUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         existing = conn.execute(
@@ -653,7 +1247,8 @@ def update_student(student_id: int, payload: StudentUpdate) -> Dict[str, Any]:
             UPDATE students SET
                 student_code = ?, name = ?, age = ?, gender = ?, phone = ?,
                 address = ?, joining_date = ?, batch_id = ?, belt_rank = ?,
-                monthly_fee = ?, status = ?, notes = ?
+                monthly_fee = ?, status = ?, notes = ?,
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
             WHERE id = ?
             """,
             (
@@ -669,6 +1264,9 @@ def update_student(student_id: int, payload: StudentUpdate) -> Dict[str, Any]:
                 payload.monthly_fee,
                 payload.status,
                 payload.notes.strip(),
+                actor["role"],
+                actor["id"],
+                actor_label(actor),
                 student_id,
             ),
         )
@@ -691,7 +1289,10 @@ def update_student(student_id: int, payload: StudentUpdate) -> Dict[str, Any]:
 
 
 @app.delete("/api/students/{student_id}")
-def delete_student(student_id: int) -> Dict[str, str]:
+def delete_student(
+    student_id: int,
+    actor: Dict[str, Any] = Depends(require_master_admin),
+) -> Dict[str, str]:
     conn = get_connection()
     try:
         cur = conn.execute("DELETE FROM students WHERE id = ?", (student_id,))
@@ -709,6 +1310,7 @@ def get_daily_attendance(
     att_date: str = Query(default_factory=lambda: date.today().isoformat(), alias="date"),
     batch_id: Optional[int] = Query(None),
     search: Optional[str] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> Dict[str, Any]:
     conn = get_connection()
     try:
@@ -751,10 +1353,14 @@ def get_daily_attendance(
 
 
 @app.post("/api/attendance/mark")
-def mark_attendance(payload: AttendanceBulkMark) -> Dict[str, Any]:
+def mark_attendance(
+    payload: AttendanceBulkMark,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         updated = 0
+        lbl = actor_label(actor)
         for rec in payload.records:
             stu = conn.execute(
                 "SELECT batch_id FROM students WHERE id = ?", (rec.student_id,)
@@ -763,15 +1369,34 @@ def mark_attendance(payload: AttendanceBulkMark) -> Dict[str, Any]:
                 continue
             conn.execute(
                 """
-                INSERT INTO attendance (student_id, batch_id, date, status, remarks, updated_at)
-                VALUES (?, ?, ?, ?, ?, datetime('now'))
+                INSERT INTO attendance (
+                    student_id, batch_id, date, status, remarks, updated_at,
+                    created_by_role, created_by_id, created_by_name,
+                    updated_by_role, updated_by_id, updated_by_name
+                )
+                VALUES (?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(student_id, date) DO UPDATE SET
                     status = excluded.status,
                     remarks = excluded.remarks,
                     batch_id = excluded.batch_id,
-                    updated_at = datetime('now')
+                    updated_at = datetime('now'),
+                    updated_by_role = excluded.updated_by_role,
+                    updated_by_id = excluded.updated_by_id,
+                    updated_by_name = excluded.updated_by_name
                 """,
-                (rec.student_id, stu["batch_id"], payload.date, rec.status, rec.remarks.strip()),
+                (
+                    rec.student_id,
+                    stu["batch_id"],
+                    payload.date,
+                    rec.status,
+                    rec.remarks.strip(),
+                    actor["role"],
+                    actor["id"],
+                    lbl,
+                    actor["role"],
+                    actor["id"],
+                    lbl,
+                ),
             )
             updated += 1
         conn.commit()
@@ -785,6 +1410,7 @@ def get_monthly_attendance(
     month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
     batch_id: Optional[int] = Query(None),
     search: Optional[str] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> Dict[str, Any]:
     conn = get_connection()
     try:
@@ -843,6 +1469,7 @@ def get_monthly_fees_status(
     batch_id: Optional[int] = Query(None),
     status: Optional[str] = Query("All"),
     search: Optional[str] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> Dict[str, Any]:
     conn = get_connection()
     try:
@@ -852,7 +1479,10 @@ def get_monthly_fees_status(
 
 
 @app.put("/api/fees/student-fee")
-def set_student_monthly_fee(payload: StudentFeeSet) -> Dict[str, Any]:
+def set_student_monthly_fee(
+    payload: StudentFeeSet,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         stu = conn.execute(
@@ -905,6 +1535,8 @@ def list_fee_payments(
     batch_id: Optional[int] = Query(None),
     payment_method: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    created_by_admin_id: Optional[int] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
@@ -930,6 +1562,9 @@ def list_fee_payments(
             like = f"%{search.strip()}%"
             query += " AND (s.name LIKE ? OR s.student_code LIKE ? OR fp.receipt_no LIKE ? OR fp.notes LIKE ?)"
             params.extend([like, like, like, like])
+        if created_by_admin_id is not None and actor["role"] == "master_admin":
+            query += " AND fp.created_by_role = 'admin' AND fp.created_by_id = ?"
+            params.append(created_by_admin_id)
         query += " ORDER BY fp.payment_date DESC, fp.id DESC"
         return dict_rows(conn.execute(query, params).fetchall())
     finally:
@@ -937,7 +1572,10 @@ def list_fee_payments(
 
 
 @app.post("/api/fees/payments", status_code=201)
-def record_fee_payment(payload: FeePaymentCreate) -> Dict[str, Any]:
+def record_fee_payment(
+    payload: FeePaymentCreate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         stu = conn.execute(
@@ -950,12 +1588,15 @@ def record_fee_payment(payload: FeePaymentCreate) -> Dict[str, Any]:
             conn, payload.student_id, float(stu["monthly_fee"]), payload.billing_month
         )
         receipt_no = generate_receipt_no(conn, payload.billing_month)
+        lbl = actor_label(actor)
         cur = conn.execute(
             """
             INSERT INTO fee_payments (
                 receipt_no, student_id, billing_month, expected_fee, amount_paid,
-                payment_date, payment_method, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                payment_date, payment_method, notes,
+                created_by_role, created_by_id, created_by_name,
+                updated_by_role, updated_by_id, updated_by_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 receipt_no,
@@ -966,6 +1607,12 @@ def record_fee_payment(payload: FeePaymentCreate) -> Dict[str, Any]:
                 payload.payment_date,
                 payload.payment_method,
                 payload.notes.strip(),
+                actor["role"],
+                actor["id"],
+                lbl,
+                actor["role"],
+                actor["id"],
+                lbl,
             ),
         )
         conn.commit()
@@ -975,7 +1622,10 @@ def record_fee_payment(payload: FeePaymentCreate) -> Dict[str, Any]:
 
 
 @app.delete("/api/fees/payments/{payment_id}")
-def delete_fee_payment(payment_id: int) -> Dict[str, str]:
+def delete_fee_payment(
+    payment_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
     conn = get_connection()
     try:
         cur = conn.execute("DELETE FROM fee_payments WHERE id = ?", (payment_id,))
@@ -1025,7 +1675,10 @@ def get_receipt_data(payment_id: int, conn: sqlite3.Connection) -> Dict[str, Any
 
 
 @app.get("/api/fees/receipt/{payment_id}")
-def get_receipt(payment_id: int) -> Dict[str, Any]:
+def get_receipt(
+    payment_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         return get_receipt_data(payment_id, conn)
@@ -1038,6 +1691,7 @@ def get_receipt(payment_id: int) -> Dict[str, Any]:
 def list_timetable(
     weekday: Optional[str] = Query(None),
     batch_id: Optional[int] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> Dict[str, Any]:
     conn = get_connection()
     try:
@@ -1071,15 +1725,22 @@ def list_timetable(
 
 
 @app.post("/api/timetable", status_code=201)
-def create_timetable(payload: TimetableCreate) -> Dict[str, Any]:
+def create_timetable(
+    payload: TimetableCreate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     if payload.end_time <= payload.start_time:
         raise HTTPException(status_code=400, detail="End time must be after start time.")
     conn = get_connection()
     try:
+        lbl = actor_label(actor)
         cur = conn.execute(
             """
-            INSERT INTO timetable (weekday, start_time, end_time, batch_id, instructor, session_focus, room)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO timetable (
+                weekday, start_time, end_time, batch_id, instructor, session_focus, room,
+                created_by_role, created_by_id, created_by_name,
+                updated_by_role, updated_by_id, updated_by_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.weekday,
@@ -1089,6 +1750,12 @@ def create_timetable(payload: TimetableCreate) -> Dict[str, Any]:
                 payload.instructor.strip(),
                 payload.session_focus.strip(),
                 payload.room.strip(),
+                actor["role"],
+                actor["id"],
+                lbl,
+                actor["role"],
+                actor["id"],
+                lbl,
             ),
         )
         conn.commit()
@@ -1106,7 +1773,11 @@ def create_timetable(payload: TimetableCreate) -> Dict[str, Any]:
 
 
 @app.put("/api/timetable/{schedule_id}")
-def update_timetable(schedule_id: int, payload: TimetableUpdate) -> Dict[str, Any]:
+def update_timetable(
+    schedule_id: int,
+    payload: TimetableUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     if payload.end_time <= payload.start_time:
         raise HTTPException(status_code=400, detail="End time must be after start time.")
     conn = get_connection()
@@ -1120,7 +1791,8 @@ def update_timetable(schedule_id: int, payload: TimetableUpdate) -> Dict[str, An
             """
             UPDATE timetable SET
                 weekday = ?, start_time = ?, end_time = ?, batch_id = ?,
-                instructor = ?, session_focus = ?, room = ?
+                instructor = ?, session_focus = ?, room = ?,
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
             WHERE id = ?
             """,
             (
@@ -1131,6 +1803,9 @@ def update_timetable(schedule_id: int, payload: TimetableUpdate) -> Dict[str, An
                 payload.instructor.strip(),
                 payload.session_focus.strip(),
                 payload.room.strip(),
+                actor["role"],
+                actor["id"],
+                actor_label(actor),
                 schedule_id,
             ),
         )
@@ -1149,7 +1824,10 @@ def update_timetable(schedule_id: int, payload: TimetableUpdate) -> Dict[str, An
 
 
 @app.delete("/api/timetable/{schedule_id}")
-def delete_timetable(schedule_id: int) -> Dict[str, str]:
+def delete_timetable(
+    schedule_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
     conn = get_connection()
     try:
         cur = conn.execute("DELETE FROM timetable WHERE id = ?", (schedule_id,))
@@ -1163,7 +1841,9 @@ def delete_timetable(schedule_id: int) -> Dict[str, str]:
 
 # ---------------- CLASS RULES ----------------
 @app.get("/api/rules")
-def list_rules() -> List[Dict[str, Any]]:
+def list_rules(
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
         rows = conn.execute(
@@ -1175,7 +1855,10 @@ def list_rules() -> List[Dict[str, Any]]:
 
 
 @app.post("/api/rules", status_code=201)
-def create_rule(payload: ClassRuleCreate) -> Dict[str, Any]:
+def create_rule(
+    payload: ClassRuleCreate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         rule_num = payload.rule_number
@@ -1185,10 +1868,14 @@ def create_rule(payload: ClassRuleCreate) -> Dict[str, Any]:
             ).fetchone()[0]
             rule_num = int(max_num) + 1
 
+        lbl = actor_label(actor)
         cur = conn.execute(
             """
-            INSERT INTO class_rules (rule_number, title, description, category, is_active)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO class_rules (
+                rule_number, title, description, category, is_active,
+                created_by_role, created_by_id, created_by_name,
+                updated_by_role, updated_by_id, updated_by_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 rule_num,
@@ -1196,6 +1883,12 @@ def create_rule(payload: ClassRuleCreate) -> Dict[str, Any]:
                 payload.description.strip(),
                 payload.category.strip(),
                 1 if payload.is_active else 0,
+                actor["role"],
+                actor["id"],
+                lbl,
+                actor["role"],
+                actor["id"],
+                lbl,
             ),
         )
         conn.commit()
@@ -1208,7 +1901,11 @@ def create_rule(payload: ClassRuleCreate) -> Dict[str, Any]:
 
 
 @app.put("/api/rules/{rule_id}")
-def update_rule(rule_id: int, payload: ClassRuleUpdate) -> Dict[str, Any]:
+def update_rule(
+    rule_id: int,
+    payload: ClassRuleUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         existing = conn.execute(
@@ -1221,7 +1918,8 @@ def update_rule(rule_id: int, payload: ClassRuleUpdate) -> Dict[str, Any]:
         conn.execute(
             """
             UPDATE class_rules SET
-                rule_number = ?, title = ?, description = ?, category = ?, is_active = ?
+                rule_number = ?, title = ?, description = ?, category = ?, is_active = ?,
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
             WHERE id = ?
             """,
             (
@@ -1230,6 +1928,9 @@ def update_rule(rule_id: int, payload: ClassRuleUpdate) -> Dict[str, Any]:
                 payload.description.strip(),
                 payload.category.strip(),
                 1 if payload.is_active else 0,
+                actor["role"],
+                actor["id"],
+                actor_label(actor),
                 rule_id,
             ),
         )
@@ -1241,7 +1942,10 @@ def update_rule(rule_id: int, payload: ClassRuleUpdate) -> Dict[str, Any]:
 
 
 @app.delete("/api/rules/{rule_id}")
-def delete_rule(rule_id: int) -> Dict[str, str]:
+def delete_rule(
+    rule_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
     conn = get_connection()
     try:
         cur = conn.execute("DELETE FROM class_rules WHERE id = ?", (rule_id,))
@@ -1505,11 +2209,16 @@ def get_report(
     month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
     batch_id: Optional[int] = Query(None),
     search: Optional[str] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> Dict[str, Any]:
     conn = get_connection()
     try:
         payload = build_report_payload(conn, report_type, att_date, month, batch_id, search)
-        payload["academy"] = get_settings_map(conn)
+        settings = get_settings_map(conn)
+        payload["academy"] = {
+            "academy_name": settings.get("academy_name", "Karate Academy"),
+            "currency_symbol": settings.get("currency_symbol", "₹"),
+        }
         return payload
     finally:
         conn.close()
@@ -1522,6 +2231,7 @@ def export_report_excel(
     month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
     batch_id: Optional[int] = Query(None),
     search: Optional[str] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> StreamingResponse:
     conn = get_connection()
     try:
@@ -1584,7 +2294,9 @@ def get_scorecard_config_dict(conn: sqlite3.Connection) -> Dict[str, Any]:
 
 
 @app.get("/api/scorecard/config")
-def get_scorecard_config() -> Dict[str, Any]:
+def get_scorecard_config(
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         return get_scorecard_config_dict(conn)
@@ -1593,7 +2305,10 @@ def get_scorecard_config() -> Dict[str, Any]:
 
 
 @app.put("/api/scorecard/config")
-def update_scorecard_config(payload: ScorecardConfigUpdate) -> Dict[str, Any]:
+def update_scorecard_config(
+    payload: ScorecardConfigUpdate,
+    actor: Dict[str, Any] = Depends(require_master_admin),
+) -> Dict[str, Any]:
     if payload.kata_max_score <= payload.kata_min_score:
         raise HTTPException(
             status_code=400, detail="Maximum judge score must be greater than minimum score."
@@ -1639,6 +2354,47 @@ def fetch_kata_row(conn: sqlite3.Connection, kata_id: int) -> Dict[str, Any]:
     return dict(row)
 
 
+def _query_kata_scores(
+    conn: sqlite3.Connection,
+    student_id: Optional[int] = None,
+    competition: Optional[str] = None,
+    age_category: Optional[str] = None,
+    belt_category: Optional[str] = None,
+    search: Optional[str] = None,
+    created_by_admin_id: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    query = """
+        SELECT k.*, s.name AS student_name, s.student_code, s.belt_rank AS student_belt,
+               COALESCE(b.name, 'Unassigned') AS batch_name
+        FROM kata_scores k
+        JOIN students s ON k.student_id = s.id
+        LEFT JOIN batches b ON s.batch_id = b.id
+        WHERE 1=1
+    """
+    params: List[Any] = []
+    if student_id is not None:
+        query += " AND k.student_id = ?"
+        params.append(student_id)
+    if competition:
+        query += " AND k.competition_name LIKE ?"
+        params.append(f"%{competition.strip()}%")
+    if age_category and age_category != "All":
+        query += " AND k.age_category = ?"
+        params.append(age_category)
+    if belt_category and belt_category != "All":
+        query += " AND k.belt_category = ?"
+        params.append(belt_category)
+    if search:
+        like = f"%{search.strip()}%"
+        query += " AND (s.name LIKE ? OR s.student_code LIKE ? OR k.competition_name LIKE ? OR k.kata_name LIKE ?)"
+        params.extend([like, like, like, like])
+    if created_by_admin_id is not None:
+        query += " AND k.created_by_role = 'admin' AND k.created_by_id = ?"
+        params.append(created_by_admin_id)
+    query += " ORDER BY k.event_date DESC, k.id DESC"
+    return dict_rows(conn.execute(query, params).fetchall())
+
+
 @app.get("/api/scorecard/kata")
 def list_kata_scores(
     student_id: Optional[int] = Query(None),
@@ -1646,42 +2402,24 @@ def list_kata_scores(
     age_category: Optional[str] = Query(None),
     belt_category: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    created_by_admin_id: Optional[int] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
-        query = """
-            SELECT k.*, s.name AS student_name, s.student_code, s.belt_rank AS student_belt,
-                   COALESCE(b.name, 'Unassigned') AS batch_name
-            FROM kata_scores k
-            JOIN students s ON k.student_id = s.id
-            LEFT JOIN batches b ON s.batch_id = b.id
-            WHERE 1=1
-        """
-        params: List[Any] = []
-        if student_id is not None:
-            query += " AND k.student_id = ?"
-            params.append(student_id)
-        if competition:
-            query += " AND k.competition_name LIKE ?"
-            params.append(f"%{competition.strip()}%")
-        if age_category and age_category != "All":
-            query += " AND k.age_category = ?"
-            params.append(age_category)
-        if belt_category and belt_category != "All":
-            query += " AND k.belt_category = ?"
-            params.append(belt_category)
-        if search:
-            like = f"%{search.strip()}%"
-            query += " AND (s.name LIKE ? OR s.student_code LIKE ? OR k.competition_name LIKE ? OR k.kata_name LIKE ?)"
-            params.extend([like, like, like, like])
-        query += " ORDER BY k.event_date DESC, k.id DESC"
-        return dict_rows(conn.execute(query, params).fetchall())
+        admin_filter = created_by_admin_id if actor["role"] == "master_admin" else None
+        return _query_kata_scores(
+            conn, student_id, competition, age_category, belt_category, search, admin_filter
+        )
     finally:
         conn.close()
 
 
 @app.post("/api/scorecard/kata", status_code=201)
-def create_kata_score(payload: KataScoreCreate) -> Dict[str, Any]:
+def create_kata_score(
+    payload: KataScoreCreate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         stu = conn.execute("SELECT id FROM students WHERE id = ?", (payload.student_id,)).fetchone()
@@ -1704,13 +2442,16 @@ def create_kata_score(payload: KataScoreCreate) -> Dict[str, Any]:
                 )
 
         metrics = calculate_kata_metrics(judges, payload.scoring_method)
+        lbl = actor_label(actor)
         cur = conn.execute(
             """
             INSERT INTO kata_scores (
                 student_id, competition_name, kata_name, age_category, belt_category,
                 round_number, judge1, judge2, judge3, judge4, judge5,
-                highest_score, lowest_score, final_score, scoring_method, notes, event_date
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                highest_score, lowest_score, final_score, scoring_method, notes, event_date,
+                created_by_role, created_by_id, created_by_name,
+                updated_by_role, updated_by_id, updated_by_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.student_id,
@@ -1730,6 +2471,12 @@ def create_kata_score(payload: KataScoreCreate) -> Dict[str, Any]:
                 payload.scoring_method,
                 payload.notes.strip(),
                 payload.event_date,
+                actor["role"],
+                actor["id"],
+                lbl,
+                actor["role"],
+                actor["id"],
+                lbl,
             ),
         )
         conn.commit()
@@ -1739,7 +2486,11 @@ def create_kata_score(payload: KataScoreCreate) -> Dict[str, Any]:
 
 
 @app.put("/api/scorecard/kata/{kata_id}")
-def update_kata_score(kata_id: int, payload: KataScoreUpdate) -> Dict[str, Any]:
+def update_kata_score(
+    kata_id: int,
+    payload: KataScoreUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         existing = conn.execute("SELECT id FROM kata_scores WHERE id = ?", (kata_id,)).fetchone()
@@ -1773,7 +2524,8 @@ def update_kata_score(kata_id: int, payload: KataScoreUpdate) -> Dict[str, Any]:
                 belt_category = ?, round_number = ?,
                 judge1 = ?, judge2 = ?, judge3 = ?, judge4 = ?, judge5 = ?,
                 highest_score = ?, lowest_score = ?, final_score = ?,
-                scoring_method = ?, notes = ?, event_date = ?
+                scoring_method = ?, notes = ?, event_date = ?,
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
             WHERE id = ?
             """,
             (
@@ -1794,6 +2546,9 @@ def update_kata_score(kata_id: int, payload: KataScoreUpdate) -> Dict[str, Any]:
                 payload.scoring_method,
                 payload.notes.strip(),
                 payload.event_date,
+                actor["role"],
+                actor["id"],
+                actor_label(actor),
                 kata_id,
             ),
         )
@@ -1804,7 +2559,10 @@ def update_kata_score(kata_id: int, payload: KataScoreUpdate) -> Dict[str, Any]:
 
 
 @app.delete("/api/scorecard/kata/{kata_id}")
-def delete_kata_score(kata_id: int) -> Dict[str, str]:
+def delete_kata_score(
+    kata_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
     conn = get_connection()
     try:
         cur = conn.execute("DELETE FROM kata_scores WHERE id = ?", (kata_id,))
@@ -1834,49 +2592,71 @@ def fetch_kumite_row(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
     return dict(row)
 
 
+def _query_kumite_matches(
+    conn: sqlite3.Connection,
+    student_id: Optional[int] = None,
+    competition: Optional[str] = None,
+    winner_corner: Optional[str] = None,
+    search: Optional[str] = None,
+    created_by_admin_id: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    query = """
+        SELECT km.*,
+               rs.name AS red_student_name, rs.student_code AS red_student_code, rs.belt_rank AS red_belt,
+               bs.name AS blue_student_name, bs.student_code AS blue_student_code, bs.belt_rank AS blue_belt
+        FROM kumite_matches km
+        JOIN students rs ON km.red_student_id = rs.id
+        JOIN students bs ON km.blue_student_id = bs.id
+        WHERE 1=1
+    """
+    params: List[Any] = []
+    if student_id is not None:
+        query += " AND (km.red_student_id = ? OR km.blue_student_id = ?)"
+        params.extend([student_id, student_id])
+    if competition:
+        query += " AND km.competition_name LIKE ?"
+        params.append(f"%{competition.strip()}%")
+    if winner_corner and winner_corner != "All":
+        query += " AND km.winner_corner = ?"
+        params.append(winner_corner)
+    if search:
+        like = f"%{search.strip()}%"
+        query += (
+            " AND (rs.name LIKE ? OR bs.name LIKE ? OR rs.student_code LIKE ? "
+            "OR bs.student_code LIKE ? OR km.competition_name LIKE ? OR km.category LIKE ?)"
+        )
+        params.extend([like, like, like, like, like, like])
+    if created_by_admin_id is not None:
+        query += " AND km.created_by_role = 'admin' AND km.created_by_id = ?"
+        params.append(created_by_admin_id)
+    query += " ORDER BY km.match_date DESC, km.id DESC"
+    return dict_rows(conn.execute(query, params).fetchall())
+
+
 @app.get("/api/scorecard/kumite")
 def list_kumite_matches(
     student_id: Optional[int] = Query(None),
     competition: Optional[str] = Query(None),
     winner_corner: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    created_by_admin_id: Optional[int] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
-        query = """
-            SELECT km.*,
-                   rs.name AS red_student_name, rs.student_code AS red_student_code, rs.belt_rank AS red_belt,
-                   bs.name AS blue_student_name, bs.student_code AS blue_student_code, bs.belt_rank AS blue_belt
-            FROM kumite_matches km
-            JOIN students rs ON km.red_student_id = rs.id
-            JOIN students bs ON km.blue_student_id = bs.id
-            WHERE 1=1
-        """
-        params: List[Any] = []
-        if student_id is not None:
-            query += " AND (km.red_student_id = ? OR km.blue_student_id = ?)"
-            params.extend([student_id, student_id])
-        if competition:
-            query += " AND km.competition_name LIKE ?"
-            params.append(f"%{competition.strip()}%")
-        if winner_corner and winner_corner != "All":
-            query += " AND km.winner_corner = ?"
-            params.append(winner_corner)
-        if search:
-            like = f"%{search.strip()}%"
-            query += (
-                " AND (rs.name LIKE ? OR bs.name LIKE ? OR rs.student_code LIKE ? "
-                "OR bs.student_code LIKE ? OR km.competition_name LIKE ? OR km.category LIKE ?)"
-            )
-            params.extend([like, like, like, like, like, like])
-        query += " ORDER BY km.match_date DESC, km.id DESC"
-        return dict_rows(conn.execute(query, params).fetchall())
+        admin_filter = created_by_admin_id if actor["role"] == "master_admin" else None
+        return _query_kumite_matches(
+            conn, student_id, competition, winner_corner, search, admin_filter
+        )
     finally:
         conn.close()
 
 
 @app.post("/api/scorecard/kumite", status_code=201)
-def create_kumite_match(payload: KumiteMatchCreate) -> Dict[str, Any]:
+def create_kumite_match(
+    payload: KumiteMatchCreate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     if payload.red_student_id == payload.blue_student_id:
         raise HTTPException(
             status_code=400, detail="Red Corner and Blue Corner must be different students."
@@ -1888,6 +2668,7 @@ def create_kumite_match(payload: KumiteMatchCreate) -> Dict[str, Any]:
         if not red or not blue:
             raise HTTPException(status_code=404, detail="Selected student not found.")
 
+        lbl = actor_label(actor)
         cur = conn.execute(
             """
             INSERT INTO kumite_matches (
@@ -1898,8 +2679,10 @@ def create_kumite_match(payload: KumiteMatchCreate) -> Dict[str, Any]:
                 blue_yuko, blue_wazaari, blue_ippon,
                 red_penalties, blue_penalties, senshu,
                 duration_seconds, elapsed_seconds,
-                winner_corner, win_reason, match_date, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                winner_corner, win_reason, match_date, notes,
+                created_by_role, created_by_id, created_by_name,
+                updated_by_role, updated_by_id, updated_by_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.competition_name.strip(),
@@ -1924,6 +2707,12 @@ def create_kumite_match(payload: KumiteMatchCreate) -> Dict[str, Any]:
                 payload.win_reason.strip(),
                 payload.match_date,
                 payload.notes.strip(),
+                actor["role"],
+                actor["id"],
+                lbl,
+                actor["role"],
+                actor["id"],
+                lbl,
             ),
         )
         conn.commit()
@@ -1933,7 +2722,11 @@ def create_kumite_match(payload: KumiteMatchCreate) -> Dict[str, Any]:
 
 
 @app.put("/api/scorecard/kumite/{match_id}")
-def update_kumite_match(match_id: int, payload: KumiteMatchUpdate) -> Dict[str, Any]:
+def update_kumite_match(
+    match_id: int,
+    payload: KumiteMatchUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
     if payload.red_student_id == payload.blue_student_id:
         raise HTTPException(
             status_code=400, detail="Red Corner and Blue Corner must be different students."
@@ -1953,7 +2746,8 @@ def update_kumite_match(match_id: int, payload: KumiteMatchUpdate) -> Dict[str, 
                 blue_yuko = ?, blue_wazaari = ?, blue_ippon = ?,
                 red_penalties = ?, blue_penalties = ?, senshu = ?,
                 duration_seconds = ?, elapsed_seconds = ?,
-                winner_corner = ?, win_reason = ?, match_date = ?, notes = ?
+                winner_corner = ?, win_reason = ?, match_date = ?, notes = ?,
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
             WHERE id = ?
             """,
             (
@@ -1979,6 +2773,9 @@ def update_kumite_match(match_id: int, payload: KumiteMatchUpdate) -> Dict[str, 
                 payload.win_reason.strip(),
                 payload.match_date,
                 payload.notes.strip(),
+                actor["role"],
+                actor["id"],
+                actor_label(actor),
                 match_id,
             ),
         )
@@ -1989,7 +2786,10 @@ def update_kumite_match(match_id: int, payload: KumiteMatchUpdate) -> Dict[str, 
 
 
 @app.delete("/api/scorecard/kumite/{match_id}")
-def delete_kumite_match(match_id: int) -> Dict[str, str]:
+def delete_kumite_match(
+    match_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
     conn = get_connection()
     try:
         cur = conn.execute("DELETE FROM kumite_matches WHERE id = ?", (match_id,))
@@ -2006,21 +2806,25 @@ def get_scorecard_reports(
     student_id: Optional[int] = Query(None),
     competition: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    created_by_admin_id: Optional[int] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
 ) -> Dict[str, Any]:
     conn = get_connection()
     try:
-        kata_rows = list_kata_scores(
+        admin_filter = created_by_admin_id if actor["role"] == "master_admin" else None
+        kata_rows = _query_kata_scores(
+            conn,
             student_id=student_id,
             competition=competition,
-            age_category=None,
-            belt_category=None,
             search=search,
+            created_by_admin_id=admin_filter,
         )
-        kumite_rows = list_kumite_matches(
+        kumite_rows = _query_kumite_matches(
+            conn,
             student_id=student_id,
             competition=competition,
-            winner_corner=None,
             search=search,
+            created_by_admin_id=admin_filter,
         )
 
         # Build Competition Standings (Winner & Runner-up)
