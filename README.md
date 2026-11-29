@@ -12,7 +12,14 @@ A complete, single-member, no-login Karate Academy Management System built with 
 - **Class Rules & Full-Screen Mode**: Manage Dojo Kun rules on the main dashboard and launch a high-contrast Full-Screen Dojo Display Mode.
 - **Reports & Exports**: Daily Attendance, Monthly Attendance, Monthly Fees Collection, Pending Fees, and Student Performance & Summary reports with **PDF** and **Excel (`.xlsx`)** exports.
 
-## Quick Start
+## Deploy to Render (1-Click Blueprint)
+
+1. Click the Render Blueprint deploy link:
+   `https://render.com/deploy?repo=https://github.com/gowtham072007/karate-class`
+2. Or in the [Render Dashboard](https://dashboard.render.com/), choose **New + → Blueprint** (or **Web Service**), connect `gowtham072007/karate-class`, and Render will automatically detect `render.yaml` and `Dockerfile`.
+   > **Note on SQLite persistence:** Render's Free plan uses an ephemeral filesystem (restarts reset SQLite data back to initial seed data). For permanent cloud persistence across deploys, upgrade the Render service to a paid plan with a Persistent Disk mounted at `/app/data` (or set `KARATE_DB_PATH`).
+
+## Quick Start (Local)
 
 ```bash
 pip install -r requirements.txt
