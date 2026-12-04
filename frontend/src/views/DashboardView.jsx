@@ -53,21 +53,11 @@ export default function DashboardView({
       action: () => onNavigate("students"),
     },
     {
-      label: "Today's Present Students",
-      value: stats.today_present ?? 0,
-      sub: `${stats.today_unmarked ?? 0} unmarked today`,
-      icon: UserCheck,
-      accent: "bg-white text-zinc-950 border border-zinc-200",
-      iconWrap: "bg-emerald-50 text-emerald-600 border border-emerald-200",
-      action: () => onNavigate("attendance"),
-    },
-    {
-      label: "Today's Absent Students",
-      value: stats.today_absent ?? 0,
-      sub: formatDateNice(stats.today_date),
-      icon: UserX,
-      accent: "bg-white text-zinc-950 border border-zinc-200",
-      iconWrap: "bg-red-50 text-red-600 border border-red-200",
+      type: "attendance",
+      label: "Today's Attendance (Present & Absent)",
+      present: stats.today_present ?? 0,
+      absent: stats.today_absent ?? 0,
+      sub: `${stats.today_unmarked ?? 0} unmarked today • ${formatDateNice(stats.today_date)}`,
       action: () => onNavigate("attendance"),
     },
     {
@@ -102,8 +92,56 @@ export default function DashboardView({
   return (
     <div className="space-y-6 animate-fade-slide">
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {cards.map((c) => {
+          if (c.type === "attendance") {
+            return (
+              <button
+                key={c.label}
+                type="button"
+                onClick={c.action}
+                className="sm:col-span-2 lg:col-span-2 group text-left rounded-2xl p-5 shadow-xs hover:shadow-md transition-all duration-200 hover:-translate-y-0.5 cursor-pointer bg-white text-zinc-950 border border-zinc-200"
+              >
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                    {c.label}
+                  </p>
+                  <span className="text-xs font-medium text-zinc-500">
+                    {c.sub}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-4 items-center">
+                  <div className="flex items-center justify-between gap-3 pr-2 border-r border-zinc-200">
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                        Present
+                      </p>
+                      <p className="text-3xl font-extrabold tracking-tight mt-1 text-zinc-950">
+                        {c.present}
+                      </p>
+                    </div>
+                    <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 bg-emerald-50 text-emerald-600 border border-emerald-200">
+                      <UserCheck className="w-5 h-5" />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 pl-2">
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wider text-red-600">
+                        Absent
+                      </p>
+                      <p className="text-3xl font-extrabold tracking-tight mt-1 text-zinc-950">
+                        {c.absent}
+                      </p>
+                    </div>
+                    <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 bg-red-50 text-red-600 border border-red-200">
+                      <UserX className="w-5 h-5" />
+                    </div>
+                  </div>
+                </div>
+              </button>
+            );
+          }
+
           const Icon = c.icon;
           const isDark = c.accent.includes("bg-zinc-950") || c.accent.includes("bg-red-600");
           return (
