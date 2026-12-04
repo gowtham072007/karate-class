@@ -291,4 +291,39 @@ export const api = {
 
   getAdminLeaderboard: (params) =>
     request(`/leaderboard/admin${buildQuery(params)}`),
+
+  // Master-Only SQLite Database Backup & Restore
+  getDatabaseStatus: () => request("/database/status"),
+  createDatabaseBackup: () =>
+    request("/database/backups", { method: "POST" }),
+  deleteDatabaseBackup: (filename) =>
+    request(`/database/backups/${encodeURIComponent(filename)}`, {
+      method: "DELETE",
+    }),
+  restoreDatabase: (data) =>
+    request("/database/restore", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  downloadDatabaseBackup: async (filename = "") => {
+    const token = getAuthToken();
+    const res = await fetch(
+      `${API_BASE}/database/download${buildQuery(filename ? { filename } : {})}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`Download failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename || `karate_academy_backup.db`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  },
 };

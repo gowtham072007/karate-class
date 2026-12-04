@@ -25,9 +25,11 @@ class BatchUpdate(BaseModel):
 class StudentCreate(BaseModel):
     student_code: Optional[str] = Field(None, max_length=30)
     name: str = Field(..., min_length=1, max_length=120)
+    date_of_birth: str = Field("", max_length=20)
     age: int = Field(..., ge=3, le=100)
     gender: Literal["Male", "Female", "Other"]
     phone: str = Field(..., min_length=4, max_length=30)
+    parent_guardian_contact: str = Field("", max_length=60)
     address: str = Field("", max_length=250)
     joining_date: str = Field(..., min_length=8, max_length=20)
     batch_id: Optional[int] = None
@@ -133,6 +135,7 @@ class KataScoreUpdate(KataScoreCreate):
 
 
 class KumiteMatchCreate(BaseModel):
+    tournament_id: Optional[int] = None
     competition_name: str = Field(..., min_length=1, max_length=140)
     category: str = Field("", max_length=100)
     round_number: str = Field(..., min_length=1, max_length=40)

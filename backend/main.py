@@ -15,7 +15,7 @@ from .auth import (
     require_master_admin,
     verify_secret,
 )
-from .database import get_connection, init_db
+from .database import DB_INTEGRITY_ERRORS, get_connection, init_db
 from .excel_export import build_excel_report
 from .models import (
     AcademySettingsUpdate,
@@ -330,6 +330,15 @@ def setup_master_admin(payload: MasterSetupRequest) -> Dict[str, Any]:
             """,
             (username, full_name, pwd_hash, rec_hash),
         )
+        conn.execute(
+            """
+            INSERT INTO account_creation_history (
+                target_role, target_account_id, target_username, action,
+                actor_role, actor_id, actor_name
+            ) VALUES ('master_admin', 1, ?, 'CREATED', 'master_admin', 1, ?)
+            """,
+            (username, f"{full_name} (@{username})"),
+        )
         conn.commit()
         token = create_access_token(conn, 1, "master_admin", username, full_name, 1)
         return {
@@ -435,6 +444,14 @@ def master_forgot_password(payload: ForgotPasswordRequest) -> Dict[str, str]:
             (payload.username.strip(),),
         ).fetchone()
         if not row or not verify_secret(payload.recovery_key.strip(), row["recovery_key_hash"]):
+            conn.execute(
+                """
+                INSERT INTO password_recovery_records (account_role, account_id, username, recovery_status, notes)
+                VALUES ('master_admin', ?, ?, 'FAILED', 'Invalid recovery key or username')
+                """,
+                (row["id"] if row else None, payload.username.strip()),
+            )
+            conn.commit()
             raise HTTPException(
                 status_code=400, detail="Invalid Master Admin username or recovery key."
             )
@@ -446,6 +463,13 @@ def master_forgot_password(payload: ForgotPasswordRequest) -> Dict[str, str]:
             WHERE id = ?
             """,
             (new_hash, row["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO password_recovery_records (account_role, account_id, username, recovery_status, notes)
+            VALUES ('master_admin', ?, ?, 'SUCCESS', 'Password reset via recovery key')
+            """,
+            (row["id"], row["username"]),
         )
         conn.commit()
         return {"message": "Master Admin password has been reset. You may now log in."}
@@ -462,6 +486,14 @@ def admin_forgot_password(payload: ForgotPasswordRequest) -> Dict[str, str]:
             (payload.username.strip(),),
         ).fetchone()
         if not row:
+            conn.execute(
+                """
+                INSERT INTO password_recovery_records (account_role, account_id, username, recovery_status, notes)
+                VALUES ('admin', NULL, ?, 'FAILED', 'Admin username not found')
+                """,
+                (payload.username.strip(),),
+            )
+            conn.commit()
             raise HTTPException(status_code=400, detail="Invalid Admin username or recovery key.")
         if not row["recovery_key_hash"]:
             raise HTTPException(
@@ -469,6 +501,14 @@ def admin_forgot_password(payload: ForgotPasswordRequest) -> Dict[str, str]:
                 detail="No recovery key is set on this Admin account. Please contact Master Admin to reset your password.",
             )
         if not verify_secret(payload.recovery_key.strip(), row["recovery_key_hash"]):
+            conn.execute(
+                """
+                INSERT INTO password_recovery_records (account_role, account_id, username, recovery_status, notes)
+                VALUES ('admin', ?, ?, 'FAILED', 'Invalid recovery key')
+                """,
+                (row["id"], row["username"]),
+            )
+            conn.commit()
             raise HTTPException(status_code=400, detail="Invalid Admin username or recovery key.")
         new_hash = hash_secret(payload.new_password)
         conn.execute(
@@ -478,6 +518,13 @@ def admin_forgot_password(payload: ForgotPasswordRequest) -> Dict[str, str]:
             WHERE id = ?
             """,
             (new_hash, row["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO password_recovery_records (account_role, account_id, username, recovery_status, notes)
+            VALUES ('admin', ?, ?, 'SUCCESS', 'Password reset via recovery key')
+            """,
+            (row["id"], row["username"]),
         )
         conn.commit()
         return {"message": "Admin password has been reset. You may now log in."}
@@ -645,6 +692,15 @@ def create_admin_account(
                 actor["id"],
             ),
         )
+        conn.execute(
+            """
+            INSERT INTO account_creation_history (
+                target_role, target_account_id, target_username, action,
+                actor_role, actor_id, actor_name
+            ) VALUES ('admin', ?, ?, 'CREATED', ?, ?, ?)
+            """,
+            (cur.lastrowid, uname, actor["role"], actor["id"], actor_label(actor)),
+        )
         conn.commit()
         row = conn.execute(
             """
@@ -657,7 +713,7 @@ def create_admin_account(
         res = dict(row)
         res["records_created"] = 0
         return res
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         raise HTTPException(status_code=400, detail="Admin username already exists.")
     finally:
         conn.close()
@@ -719,6 +775,15 @@ def update_admin_account(
                 admin_id,
             ),
         )
+        conn.execute(
+            """
+            INSERT INTO account_creation_history (
+                target_role, target_account_id, target_username, action,
+                actor_role, actor_id, actor_name
+            ) VALUES ('admin', ?, ?, 'UPDATED', ?, ?, ?)
+            """,
+            (admin_id, uname, actor["role"], actor["id"], actor_label(actor)),
+        )
         conn.commit()
         row = conn.execute(
             """
@@ -729,7 +794,7 @@ def update_admin_account(
             (admin_id,),
         ).fetchone()
         return dict(row)
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         raise HTTPException(status_code=400, detail="Admin username already exists.")
     finally:
         conn.close()
@@ -1027,7 +1092,7 @@ def create_batch(
         conn.commit()
         row = conn.execute("SELECT * FROM batches WHERE id = ?", (cur.lastrowid,)).fetchone()
         return dict(row)
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         raise HTTPException(status_code=400, detail="A batch with that name already exists.")
     finally:
         conn.close()
@@ -1064,7 +1129,7 @@ def update_batch(
         conn.commit()
         row = conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
         return dict(row)
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         raise HTTPException(status_code=400, detail="A batch with that name already exists.")
     finally:
         conn.close()
@@ -1228,18 +1293,20 @@ def create_student(
         cur = conn.execute(
             """
             INSERT INTO students (
-                student_code, name, age, gender, phone, address, joining_date,
-                batch_id, belt_rank, monthly_fee, status, photo_url, notes,
+                student_code, name, date_of_birth, age, gender, phone, parent_guardian_contact,
+                address, joining_date, batch_id, belt_rank, monthly_fee, status, photo_url, notes,
                 created_by_role, created_by_id, created_by_name,
                 updated_by_role, updated_by_id, updated_by_name
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 code,
                 payload.name.strip(),
+                payload.date_of_birth.strip(),
                 payload.age,
                 payload.gender,
                 payload.phone.strip(),
+                payload.parent_guardian_contact.strip(),
                 payload.address.strip(),
                 payload.joining_date,
                 payload.batch_id,
@@ -1266,7 +1333,7 @@ def create_student(
             (cur.lastrowid,),
         ).fetchone()
         return dict(row)
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         raise HTTPException(
             status_code=400, detail="Student ID already exists. Please use a unique ID."
         )
@@ -1296,8 +1363,8 @@ def update_student(
         conn.execute(
             """
             UPDATE students SET
-                student_code = ?, name = ?, age = ?, gender = ?, phone = ?,
-                address = ?, joining_date = ?, batch_id = ?, belt_rank = ?,
+                student_code = ?, name = ?, date_of_birth = ?, age = ?, gender = ?, phone = ?,
+                parent_guardian_contact = ?, address = ?, joining_date = ?, batch_id = ?, belt_rank = ?,
                 monthly_fee = ?, status = ?, photo_url = ?, notes = ?,
                 updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
             WHERE id = ?
@@ -1305,9 +1372,11 @@ def update_student(
             (
                 code,
                 payload.name.strip(),
+                payload.date_of_birth.strip(),
                 payload.age,
                 payload.gender,
                 payload.phone.strip(),
+                payload.parent_guardian_contact.strip(),
                 payload.address.strip(),
                 payload.joining_date,
                 payload.batch_id,
@@ -1332,7 +1401,7 @@ def update_student(
             (student_id,),
         ).fetchone()
         return dict(row)
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         raise HTTPException(
             status_code=400, detail="Student ID already exists. Please use a unique ID."
         )
@@ -1639,16 +1708,26 @@ def record_fee_payment(
         expected_fee = get_effective_fee(
             conn, payload.student_id, float(stu["monthly_fee"]), payload.billing_month
         )
+        prior_paid_row = conn.execute(
+            """
+            SELECT COALESCE(SUM(amount_paid), 0) AS total_paid
+            FROM fee_payments
+            WHERE student_id = ? AND billing_month = ?
+            """,
+            (payload.student_id, payload.billing_month),
+        ).fetchone()
+        prior_paid = float(prior_paid_row["total_paid"] or 0)
+        pending_after = max(0.0, round(expected_fee - (prior_paid + payload.amount_paid), 2))
         receipt_no = generate_receipt_no(conn, payload.billing_month)
         lbl = actor_label(actor)
         cur = conn.execute(
             """
             INSERT INTO fee_payments (
-                receipt_no, student_id, billing_month, expected_fee, amount_paid,
+                receipt_no, student_id, billing_month, expected_fee, amount_paid, pending_amount,
                 payment_date, payment_method, notes,
                 created_by_role, created_by_id, created_by_name,
                 updated_by_role, updated_by_id, updated_by_name
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 receipt_no,
@@ -1656,6 +1735,7 @@ def record_fee_payment(
                 payload.billing_month,
                 expected_fee,
                 round(payload.amount_paid, 2),
+                pending_after,
                 payload.payment_date,
                 payload.payment_method,
                 payload.notes.strip(),
@@ -2724,7 +2804,7 @@ def create_kumite_match(
         cur = conn.execute(
             """
             INSERT INTO kumite_matches (
-                competition_name, category, round_number,
+                tournament_id, competition_name, category, round_number,
                 red_student_id, blue_student_id,
                 red_score, blue_score,
                 red_yuko, red_wazaari, red_ippon,
@@ -2734,9 +2814,10 @@ def create_kumite_match(
                 winner_corner, win_reason, match_date, notes,
                 created_by_role, created_by_id, created_by_name,
                 updated_by_role, updated_by_id, updated_by_name
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                payload.tournament_id,
                 payload.competition_name.strip(),
                 payload.category.strip(),
                 payload.round_number.strip(),
@@ -2791,7 +2872,7 @@ def update_kumite_match(
         conn.execute(
             """
             UPDATE kumite_matches SET
-                competition_name = ?, category = ?, round_number = ?,
+                tournament_id = ?, competition_name = ?, category = ?, round_number = ?,
                 red_student_id = ?, blue_student_id = ?,
                 red_score = ?, blue_score = ?,
                 red_yuko = ?, red_wazaari = ?, red_ippon = ?,
@@ -2803,6 +2884,7 @@ def update_kumite_match(
             WHERE id = ?
             """,
             (
+                payload.tournament_id,
                 payload.competition_name.strip(),
                 payload.category.strip(),
                 payload.round_number.strip(),
@@ -2975,8 +3057,10 @@ def get_scorecard_reports(
 
 
 from .tournaments import router as tournaments_router
+from .db_admin import router as db_admin_router
 
 app.include_router(tournaments_router)
+app.include_router(db_admin_router)
 
 # ---------------- FRONTEND STATIC SERVING ----------------
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"

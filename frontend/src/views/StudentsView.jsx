@@ -27,9 +27,11 @@ import {
 const emptyStudentForm = {
   student_code: "",
   name: "",
+  date_of_birth: "",
   age: 12,
   gender: "Male",
   phone: "",
+  parent_guardian_contact: "",
   address: "",
   joining_date: getTodayISO(),
   batch_id: "",
@@ -39,6 +41,17 @@ const emptyStudentForm = {
   photo_url: "",
   notes: "",
 };
+
+function computeAgeFromDob(dobStr) {
+  if (!dobStr) return null;
+  const dob = new Date(`${dobStr}T00:00:00`);
+  if (Number.isNaN(dob.getTime())) return null;
+  const today = new Date();
+  let age = today.getFullYear() - dob.getFullYear();
+  const m = today.getMonth() - dob.getMonth();
+  if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) age -= 1;
+  return age >= 3 && age <= 100 ? age : null;
+}
 
 export default function StudentsView({
   batches,
@@ -122,9 +135,11 @@ export default function StudentsView({
     setForm({
       student_code: stu.student_code,
       name: stu.name,
+      date_of_birth: stu.date_of_birth || "",
       age: stu.age,
       gender: stu.gender,
       phone: stu.phone,
+      parent_guardian_contact: stu.parent_guardian_contact || "",
       address: stu.address || "",
       joining_date: stu.joining_date,
       batch_id: stu.batch_id ? String(stu.batch_id) : "",
@@ -539,6 +554,25 @@ export default function StudentsView({
             </div>
             <div>
               <label className="block text-xs font-bold uppercase text-zinc-600 mb-1">
+                Date of Birth
+              </label>
+              <input
+                type="date"
+                value={form.date_of_birth}
+                onChange={(e) => {
+                  const dobVal = e.target.value;
+                  const calcAge = computeAgeFromDob(dobVal);
+                  setForm({
+                    ...form,
+                    date_of_birth: dobVal,
+                    ...(calcAge !== null ? { age: calcAge } : {}),
+                  });
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-zinc-300 text-sm focus:outline-none focus:ring-2 focus:ring-red-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase text-zinc-600 mb-1">
                 Age *
               </label>
               <input
@@ -575,6 +609,20 @@ export default function StudentsView({
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
                 placeholder="Enter phone number"
+                className="w-full px-3 py-2 rounded-xl border border-zinc-300 text-sm focus:outline-none focus:ring-2 focus:ring-red-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase text-zinc-600 mb-1">
+                Parent / Guardian Contact
+              </label>
+              <input
+                type="text"
+                value={form.parent_guardian_contact}
+                onChange={(e) =>
+                  setForm({ ...form, parent_guardian_contact: e.target.value })
+                }
+                placeholder="Parent or guardian name / phone"
                 className="w-full px-3 py-2 rounded-xl border border-zinc-300 text-sm focus:outline-none focus:ring-2 focus:ring-red-600"
               />
             </div>
@@ -709,14 +757,23 @@ export default function StudentsView({
         ) : (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-2xl bg-zinc-950 text-white">
-              <div>
-                <span className="text-xs font-mono font-bold text-red-400">
-                  {detailData.student.student_code}
-                </span>
-                <h4 className="text-xl font-extrabold">{detailData.student.name}</h4>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  {detailData.student.batch_name} • {detailData.student.belt_rank}
-                </p>
+              <div className="flex items-center gap-3">
+                <StudentAvatar
+                  name={detailData.student.name}
+                  photoUrl={detailData.student.photo_url}
+                  size="lg"
+                />
+                <div>
+                  <span className="text-xs font-mono font-bold text-red-400">
+                    {detailData.student.student_code}
+                  </span>
+                  <h4 className="text-xl font-extrabold">{detailData.student.name}</h4>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    {detailData.student.batch_name} • {detailData.student.belt_rank}
+                    {detailData.student.date_of_birth ? ` • DOB: ${detailData.student.date_of_birth}` : ""}
+                    {detailData.student.parent_guardian_contact ? ` • Guardian: ${detailData.student.parent_guardian_contact}` : ""}
+                  </p>
+                </div>
               </div>
               <div className="text-right">
                 <span

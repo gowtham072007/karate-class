@@ -10,6 +10,7 @@ TEST_DB_DIR = tempfile.mkdtemp(prefix="karate_rbac_test_")
 os.environ["KARATE_DB_PATH"] = str(Path(TEST_DB_DIR) / "test_academy.db")
 
 from backend import auth as auth_mod  # noqa: E402
+from backend import db_admin  # noqa: E402
 from backend import main as api  # noqa: E402
 from backend import tournaments as tour_api  # noqa: E402
 from backend.database import get_connection  # noqa: E402
@@ -751,6 +752,109 @@ def test_eight_student_full_knockout_progression():
     tour_api.delete_tournament(tid, actor=master_actor)
     for f in fighters:
         api.delete_student(f["id"], actor=master_actor)
+
+
+def test_master_only_database_backup_and_restore():
+    import base64
+    from backend.database import _translate_sqlite_sql_to_pg, _should_append_returning_id
+
+    # Verify PostgreSQL SQL translator rules
+    assert "%s" in _translate_sqlite_sql_to_pg("SELECT * FROM students WHERE id = ? AND notes != '?'")
+    assert "'?'" in _translate_sqlite_sql_to_pg("SELECT * FROM students WHERE id = ? AND notes != '?'")
+    assert "ON CONFLICT DO NOTHING" in _translate_sqlite_sql_to_pg(
+        "INSERT OR IGNORE INTO academy_settings (key, value) VALUES (?, ?)"
+    )
+    assert "ON CONFLICT (key) DO UPDATE" in _translate_sqlite_sql_to_pg(
+        "INSERT OR REPLACE INTO academy_settings (key, value) VALUES (?, ?)"
+    )
+    assert _should_append_returning_id("INSERT INTO students (name) VALUES (%s)") is True
+    assert _should_append_returning_id("INSERT INTO academy_settings (key, value) VALUES (%s, %s)") is False
+
+    master_res = api.master_login(LoginRequest(username="master1", password="MasterPassword123"))
+    master_actor = _actor_from_token(master_res["token"])
+
+    # Verify system role definitions, account creation history, and recovery tables
+    conn = get_connection()
+    roles_cnt = conn.execute("SELECT COUNT(*) FROM user_roles_permissions").fetchone()[0]
+    hist_cnt = conn.execute("SELECT COUNT(*) FROM account_creation_history").fetchone()[0]
+    rec_cnt = conn.execute("SELECT COUNT(*) FROM password_recovery_records").fetchone()[0]
+    conn.close()
+    assert roles_cnt == 2
+    assert hist_cnt >= 1
+    assert rec_cnt >= 1
+
+    # Create an Admin and verify Admin is blocked (403) from Master-only database routes
+    adm = api.create_admin_account(
+        AdminAccountCreate(
+            username="db_test_admin",
+            full_name="DB Test Admin",
+            password="AdminPassword123",
+            is_active=True,
+        ),
+        actor=master_actor,
+    )
+    adm_res = api.admin_login(LoginRequest(username="db_test_admin", password="AdminPassword123"))
+    adm_actor = _actor_from_token(adm_res["token"])
+    with pytest.raises(HTTPException) as e_db_forbidden:
+        db_admin.get_database_status(actor=auth_mod.require_master_admin(adm_actor))
+    assert e_db_forbidden.value.status_code == 403
+
+    # Master Admin gets live DB status & creates a snapshot
+    st = db_admin.get_database_status(actor=master_actor)
+    assert st["exists"] is True
+    assert st["size_bytes"] > 0
+
+    bkp = db_admin.create_database_backup(actor=master_actor)
+    bkp_name = bkp["backup"]["filename"]
+
+    # Download live backup returns valid SQLite file
+    dl_resp = db_admin.download_database(filename=None, actor=master_actor)
+    dl_bytes = Path(dl_resp.path).read_bytes()
+    assert dl_bytes.startswith(b"SQLite format 3\x00")
+    if dl_resp.background is not None:
+        dl_resp.background.func()
+
+    # Add a student with DOB & guardian contact AFTER the backup
+    temp_stu = api.create_student(
+        StudentCreate(
+            student_code="KRT-BKP-1",
+            name="Post Backup Student",
+            date_of_birth="2013-05-14",
+            age=13,
+            gender="Male",
+            phone="9000099999",
+            parent_guardian_contact="Guardian 9000088888",
+            joining_date="2026-12-04",
+        ),
+        actor=master_actor,
+    )
+    assert temp_stu["date_of_birth"] == "2013-05-14"
+    assert temp_stu["parent_guardian_contact"] == "Guardian 9000088888"
+    assert len(api.list_students(search="Post Backup Student", batch_id=None, gender=None, status=None, created_by_admin_id=None, actor=master_actor)) == 1
+
+    # Invalid file upload must be rejected (400)
+    with pytest.raises(HTTPException) as bad_db:
+        db_admin.restore_database(
+            db_admin.DatabaseRestoreRequest(
+                filename="bad.db",
+                content_base64=base64.b64encode(b"not a sqlite file at all" * 20).decode(),
+            ),
+            actor=master_actor,
+        )
+    assert bad_db.value.status_code == 400
+
+    # Restore from the pre-student snapshot -> student disappears & safety backup is created
+    res_restore = db_admin.restore_database(
+        db_admin.DatabaseRestoreRequest(backup_filename=bkp_name),
+        actor=master_actor,
+    )
+    assert "safety_backup" in res_restore
+    assert len(api.list_students(search="Post Backup Student", batch_id=None, gender=None, status=None, created_by_admin_id=None, actor=master_actor)) == 0
+
+    # Clean up backups and test admin
+    db_admin.delete_database_backup(bkp_name, actor=master_actor)
+    db_admin.delete_database_backup(res_restore["safety_backup"], actor=master_actor)
+    api.delete_admin_account(adm["id"], actor=master_actor)
 
 
 def test_frontend_dist_exists():

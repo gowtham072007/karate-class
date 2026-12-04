@@ -11,6 +11,7 @@ import {
   Swords,
   Medal,
   UserCog,
+  Database,
   Menu,
   X,
   Maximize2,
@@ -43,6 +44,7 @@ import TournamentsView from "./views/TournamentsView";
 import AdminLeaderboardView from "./views/AdminLeaderboardView";
 import ReportsView from "./views/ReportsView";
 import AdminAccountsView from "./views/AdminAccountsView";
+import DatabaseView from "./views/DatabaseView";
 
 const BASE_NAV_ITEMS = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -225,7 +227,7 @@ export default function App() {
 
   const handleNavigate = (viewId) => {
     // Prevent non-Master Admin from navigating to Master-only tabs
-    if (viewId === "admins" && currentUser?.role !== "master_admin") {
+    if ((viewId === "admins" || viewId === "database") && currentUser?.role !== "master_admin") {
       notify("Access denied: Master Admin only", "error");
       return;
     }
@@ -244,6 +246,7 @@ export default function App() {
     ? [
         ...BASE_NAV_ITEMS,
         { id: "admins", label: "Admin Accounts", icon: UserCog },
+        { id: "database", label: "Database", icon: Database },
       ]
     : BASE_NAV_ITEMS;
 
@@ -548,6 +551,15 @@ export default function App() {
                 setCurrentUser(newUser);
               }}
               notify={notify}
+            />
+          )}
+          {activeView === "database" && isMaster && (
+            <DatabaseView
+              notify={notify}
+              onDataChanged={() => {
+                refreshDashboard();
+                refreshBatches();
+              }}
             />
           )}
         </main>
