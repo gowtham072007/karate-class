@@ -54,9 +54,9 @@ export default function KumiteScoreboardTab({
   const [blueStudentId, setBlueStudentId] = useState("");
   const [notes, setNotes] = useState("");
 
-  // Clock & gap
-  const [durationSec, setDurationSec] = useState(defaultDuration);
-  const [timeLeft, setTimeLeft] = useState(defaultDuration);
+  // Clock & gap (starts at 0 manually until preset or custom seconds are set)
+  const [durationSec, setDurationSec] = useState(0);
+  const [timeLeft, setTimeLeft] = useState(0);
   const [running, setRunning] = useState(false);
   const [winningGap, setWinningGap] = useState(defaultMercySpread);
 
@@ -91,14 +91,6 @@ export default function KumiteScoreboardTab({
     redCounts.yuko * 1 + redCounts.wazaari * 2 + redCounts.ippon * 3;
   const blueScore =
     blueCounts.yuko * 1 + blueCounts.wazaari * 2 + blueCounts.ippon * 3;
-
-  useEffect(() => {
-    if (!running && !editingId && timeLeft === durationSec && redScore === 0 && blueScore === 0) {
-      setDurationSec(defaultDuration);
-      setTimeLeft(defaultDuration);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [defaultDuration]);
 
   useEffect(() => {
     setWinningGap(defaultMercySpread);
@@ -155,18 +147,20 @@ export default function KumiteScoreboardTab({
       };
     }
 
+    const isFullTime = durationSec > 0 && timeLeft === 0;
+
     if (redScore > blueScore) {
       return {
         winner: "Red",
-        reason: timeLeft === 0 ? "Points (Full Time)" : "Leading on Points",
-        decided: timeLeft === 0,
+        reason: isFullTime ? "Points (Full Time)" : "Leading on Points",
+        decided: isFullTime,
       };
     }
     if (blueScore > redScore) {
       return {
         winner: "Blue",
-        reason: timeLeft === 0 ? "Points (Full Time)" : "Leading on Points",
-        decided: timeLeft === 0,
+        reason: isFullTime ? "Points (Full Time)" : "Leading on Points",
+        decided: isFullTime,
       };
     }
 
@@ -174,11 +168,11 @@ export default function KumiteScoreboardTab({
       return {
         winner: senshu,
         reason: "Senshu (First Point Advantage)",
-        decided: timeLeft === 0,
+        decided: isFullTime,
       };
     }
 
-    if (timeLeft === 0 && hanteiWinner !== "Draw") {
+    if (isFullTime && hanteiWinner !== "Draw") {
       return {
         winner: hanteiWinner,
         reason: "Hantei (Referees' Decision)",
@@ -188,7 +182,7 @@ export default function KumiteScoreboardTab({
 
     return {
       winner: "Draw",
-      reason: timeLeft === 0 ? "Tied at Full Time" : "Ready / In Progress",
+      reason: isFullTime ? "Tied at Full Time" : "Ready / In Progress",
       decided: false,
     };
   }, [
@@ -201,6 +195,7 @@ export default function KumiteScoreboardTab({
     winningGap,
     useSenshu,
     senshu,
+    durationSec,
     timeLeft,
     hanteiWinner,
   ]);
@@ -416,6 +411,15 @@ export default function KumiteScoreboardTab({
     setRunning(false);
     setDurationSec(secs);
     setTimeLeft(secs);
+  };
+
+  const toggleTimer = () => {
+    if (durationSec <= 0 && timeLeft <= 0) {
+      notify("Please select a default time or enter manual time in seconds", "error");
+      return;
+    }
+    if (timeLeft === 0) setTimeLeft(durationSec);
+    setRunning((r) => !r);
   };
 
   const resetScoreboard = (fullReset = false) => {
@@ -634,7 +638,7 @@ export default function KumiteScoreboardTab({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <input
             type="text"
             value={competitionName}
@@ -662,32 +666,48 @@ export default function KumiteScoreboardTab({
             onChange={(e) => setMatchDate(e.target.value)}
             className="px-3 py-2 rounded-xl border border-zinc-300 text-sm focus:outline-none focus:ring-2 focus:ring-red-600"
           />
-          <div className="flex items-center gap-1.5">
-            {[90, 120, 180].map((sec) => (
-              <button
-                key={sec}
-                type="button"
-                onClick={() => applyDurationPreset(sec)}
-                className={`flex-1 py-2 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
-                  durationSec === sec
-                    ? "bg-zinc-950 text-white border-zinc-950"
-                    : "bg-zinc-50 text-zinc-700 border-zinc-300 hover:bg-zinc-100"
-                }`}
-              >
-                {formatClock(sec)}
-              </button>
-            ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 mr-1">
+            Match Timer:
+          </span>
+          {[
+            { sec: 45, label: "00:45" },
+            { sec: 60, label: "01:00" },
+            { sec: 120, label: "02:00" },
+            { sec: 150, label: "02:30" },
+          ].map((preset) => (
+            <button
+              key={preset.sec}
+              type="button"
+              onClick={() => applyDurationPreset(preset.sec)}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+                durationSec === preset.sec
+                  ? "bg-zinc-950 text-white border-zinc-950"
+                  : "bg-zinc-50 text-zinc-700 border-zinc-300 hover:bg-zinc-100"
+              }`}
+            >
+              {preset.label}
+            </button>
+          ))}
+          <div className="flex items-center gap-1.5 ml-auto sm:ml-2">
+            <span className="text-xs font-semibold text-zinc-500">Manual (sec):</span>
             <input
               type="number"
-              min={15}
+              min={0}
               max={1800}
               value={durationSec}
               onChange={(e) => {
-                const v = Math.max(15, Number(e.target.value || 60));
+                const raw = e.target.value;
+                const v =
+                  raw === ""
+                    ? 0
+                    : Math.max(0, Math.min(1800, Math.floor(Number(raw) || 0)));
                 applyDurationPreset(v);
               }}
-              title="Custom duration in seconds"
-              className="w-16 px-2 py-2 rounded-xl border border-zinc-300 text-xs font-bold text-center"
+              title="Manual match time in seconds (starts at 0)"
+              className="w-20 px-2.5 py-1.5 rounded-xl border border-zinc-300 text-xs font-bold text-center focus:outline-none focus:ring-2 focus:ring-red-600"
             />
           </div>
         </div>
@@ -939,10 +959,7 @@ export default function KumiteScoreboardTab({
             <div className="flex-1 flex flex-col min-w-0">
               <button
                 type="button"
-                onClick={() => {
-                  if (timeLeft === 0) setTimeLeft(durationSec);
-                  setRunning((r) => !r);
-                }}
+                onClick={toggleTimer}
                 title={running ? "Click to Pause Timer" : "Click to Start Timer"}
                 className={`flex-1 py-2 px-3 flex flex-col items-center justify-center cursor-pointer transition-colors ${
                   timeLeft === 0
@@ -1001,7 +1018,7 @@ export default function KumiteScoreboardTab({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setRunning((r) => !r)}
+                  onClick={toggleTimer}
                   title={running ? "Pause Clock" : "Start Clock"}
                   className="p-1.5 rounded hover:bg-zinc-800 cursor-pointer text-emerald-400"
                 >
