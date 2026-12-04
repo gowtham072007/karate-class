@@ -62,6 +62,10 @@ def _round_name(round_number: int, total_rounds: int) -> str:
         return "Quarter-Finals"
     if remaining_from_end == 3:
         return "Round of 16"
+    if remaining_from_end == 4:
+        return "Round of 32"
+    if remaining_from_end == 5:
+        return "Round of 64"
     return f"Round {round_number}"
 
 
@@ -1537,8 +1541,15 @@ def _upsert_match_scores(
 def _sync_tournament_completion(conn: sqlite3.Connection, tournament_id: int) -> None:
     """Check category & tournament completion and set champion when finals finish."""
     cats = conn.execute(
-        "SELECT id FROM tournament_categories WHERE tournament_id = ?",
-        (tournament_id,),
+        """
+        SELECT tc.id FROM tournament_categories tc
+        WHERE tc.tournament_id = ?
+          AND EXISTS (
+              SELECT 1 FROM tournament_matches tm
+              WHERE tm.tournament_id = ? AND tm.category_id = tc.id
+          )
+        """,
+        (tournament_id, tournament_id),
     ).fetchall()
 
     if cats:
@@ -1549,6 +1560,7 @@ def _sync_tournament_completion(conn: sqlite3.Connection, tournament_id: int) ->
                 """
                 SELECT winner_student_id, status FROM tournament_matches
                 WHERE tournament_id = ? AND category_id = ? AND next_match_id IS NULL
+                ORDER BY round_number DESC, id DESC
                 LIMIT 1
                 """,
                 (tournament_id, c["id"]),
@@ -1569,7 +1581,7 @@ def _sync_tournament_completion(conn: sqlite3.Connection, tournament_id: int) ->
             )
         else:
             conn.execute(
-                "UPDATE tournaments SET status = 'Active', updated_at = datetime('now') WHERE id = ?",
+                "UPDATE tournaments SET status = 'Active', champion_student_id = NULL, updated_at = datetime('now') WHERE id = ?",
                 (tournament_id,),
             )
     else:
@@ -1577,6 +1589,7 @@ def _sync_tournament_completion(conn: sqlite3.Connection, tournament_id: int) ->
             """
             SELECT winner_student_id, status FROM tournament_matches
             WHERE tournament_id = ? AND category_id IS NULL AND next_match_id IS NULL
+            ORDER BY round_number DESC, id DESC
             LIMIT 1
             """,
             (tournament_id,),
@@ -1591,6 +1604,124 @@ def _sync_tournament_completion(conn: sqlite3.Connection, tournament_id: int) ->
                 "UPDATE tournaments SET status = 'Active', champion_student_id = NULL, updated_at = datetime('now') WHERE id = ?",
                 (tournament_id,),
             )
+
+
+def _resolve_next_match(
+    conn: sqlite3.Connection, m: sqlite3.Row
+) -> Tuple[Optional[sqlite3.Row], str]:
+    """Identify the exact next-round match and target slot ('Red' or 'Blue') from bracket position."""
+    expected_corner = m["next_corner"] if m["next_corner"] in ("Red", "Blue") else (
+        "Red" if int(m["match_order"]) % 2 == 0 else "Blue"
+    )
+    if m["next_match_id"]:
+        nxt = conn.execute(
+            """
+            SELECT m.*, tr.round_name
+            FROM tournament_matches m
+            LEFT JOIN tournament_rounds tr ON m.round_id = tr.id
+            WHERE m.id = ? AND m.tournament_id = ?
+            """,
+            (m["next_match_id"], m["tournament_id"]),
+        ).fetchone()
+        if nxt:
+            return nxt, expected_corner
+
+    # Fallback lookup by exact bracket topology (prevents orphaned or duplicate rounds)
+    target_round = int(m["round_number"]) + 1
+    target_order = int(m["match_order"]) // 2
+    if m["category_id"] is not None:
+        nxt = conn.execute(
+            """
+            SELECT m.*, tr.round_name
+            FROM tournament_matches m
+            LEFT JOIN tournament_rounds tr ON m.round_id = tr.id
+            WHERE m.tournament_id = ? AND m.category_id = ?
+              AND m.round_number = ? AND m.match_order = ?
+            LIMIT 1
+            """,
+            (m["tournament_id"], m["category_id"], target_round, target_order),
+        ).fetchone()
+    else:
+        nxt = conn.execute(
+            """
+            SELECT m.*, tr.round_name
+            FROM tournament_matches m
+            LEFT JOIN tournament_rounds tr ON m.round_id = tr.id
+            WHERE m.tournament_id = ? AND m.category_id IS NULL
+              AND m.round_number = ? AND m.match_order = ?
+            LIMIT 1
+            """,
+            (m["tournament_id"], target_round, target_order),
+        ).fetchone()
+
+    if nxt:
+        conn.execute(
+            "UPDATE tournament_matches SET next_match_id = ?, next_corner = ? WHERE id = ?",
+            (nxt["id"], expected_corner, m["id"]),
+        )
+        return nxt, expected_corner
+
+    return None, ""
+
+
+def _determine_match_winner(
+    payload: TournamentMatchConfirm, tournament_row: sqlite3.Row
+) -> Tuple[str, str]:
+    """Automatically determine official winner corner & reason from scores, penalties, and rules."""
+    max_pen = int(tournament_row["max_penalties"] or 4)
+    use_senshu = bool(tournament_row["use_senshu"])
+    winning_gap = int(tournament_row["winning_gap"] or 0)
+
+    kiken = getattr(payload, "kiken_corner", "None") or "None"
+    hantei = getattr(payload, "hantei_winner", "None") or "None"
+
+    computed_corner: Optional[str] = None
+    auto_reason: str = payload.win_reason.strip() or "Points"
+
+    if kiken == "Red":
+        computed_corner, auto_reason = "Blue", "Kiken (Red Forfeit)"
+    elif kiken == "Blue":
+        computed_corner, auto_reason = "Red", "Kiken (Blue Forfeit)"
+    elif payload.red_penalties >= max_pen and payload.blue_penalties < max_pen:
+        computed_corner, auto_reason = "Blue", "Hansoku (Red Disqualified)"
+    elif payload.blue_penalties >= max_pen and payload.red_penalties < max_pen:
+        computed_corner, auto_reason = "Red", "Hansoku (Blue Disqualified)"
+    elif payload.red_score > payload.blue_score:
+        computed_corner = "Red"
+        if winning_gap > 0 and payload.red_score - payload.blue_score >= winning_gap:
+            auto_reason = f"Winning Gap ({winning_gap} pts)"
+        else:
+            auto_reason = payload.win_reason.strip() or "Points"
+    elif payload.blue_score > payload.red_score:
+        computed_corner = "Blue"
+        if winning_gap > 0 and payload.blue_score - payload.red_score >= winning_gap:
+            auto_reason = f"Winning Gap ({winning_gap} pts)"
+        else:
+            auto_reason = payload.win_reason.strip() or "Points"
+    elif use_senshu and payload.senshu in ("Red", "Blue"):
+        computed_corner, auto_reason = payload.senshu, "Senshu (First Point Advantage)"
+    elif hantei in ("Red", "Blue"):
+        computed_corner, auto_reason = hantei, "Hantei (Referees' Decision)"
+
+    if payload.winner_corner in ("Red", "Blue"):
+        # Guard against contradicting deterministic rules unless Hantei/custom tie break
+        if computed_corner and payload.winner_corner != computed_corner:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Submitted winner ({payload.winner_corner}) does not match official match score/rules ({computed_corner} wins).",
+            )
+        final_corner = payload.winner_corner
+        final_reason = payload.win_reason.strip() or auto_reason
+    elif computed_corner:
+        final_corner = computed_corner
+        final_reason = auto_reason
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Match score is tied without Senshu or Hantei decision. Determine a winner to advance.",
+        )
+
+    return final_corner, final_reason
 
 
 @router.put("/api/tournaments/matches/{match_id}/score")
@@ -1627,6 +1758,7 @@ def confirm_tournament_match(
 ) -> Dict[str, Any]:
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE;")
         m = conn.execute("SELECT * FROM tournament_matches WHERE id = ?", (match_id,)).fetchone()
         if not m:
             raise HTTPException(status_code=404, detail="Match not found.")
@@ -1635,27 +1767,56 @@ def confirm_tournament_match(
         if m["status"] == "Completed":
             raise HTTPException(
                 status_code=400,
-                detail="Match is already confirmed. Use Result Correction if an adjustment is needed.",
+                detail="Match result already confirmed. Duplicate submission prevented.",
             )
         if not m["red_student_id"] or not m["blue_student_id"]:
             raise HTTPException(
                 status_code=400,
                 detail="Both Red and Blue competitors must be assigned before confirming this match.",
             )
+        if m["red_student_id"] == m["blue_student_id"]:
+            raise HTTPException(status_code=400, detail="Invalid match pairing: same student in both corners.")
 
-        winner_sid = m["red_student_id"] if payload.winner_corner == "Red" else m["blue_student_id"]
-        loser_sid = m["blue_student_id"] if payload.winner_corner == "Red" else m["red_student_id"]
-
-        # Prevent eliminated players from advancing
-        winner_part = conn.execute(
-            "SELECT status FROM tournament_participants WHERE tournament_id = ? AND student_id = ?",
-            (m["tournament_id"], winner_sid),
+        tournament_row = conn.execute(
+            "SELECT * FROM tournaments WHERE id = ?", (m["tournament_id"],)
         ).fetchone()
-        if winner_part and winner_part["status"] == "Eliminated":
+        if not tournament_row:
+            raise HTTPException(status_code=404, detail="Parent tournament not found.")
+
+        # Validate point breakdown consistency when breakdown fields are supplied
+        red_calc = payload.red_yuko * 1 + payload.red_wazaari * 2 + payload.red_ippon * 3
+        blue_calc = payload.blue_yuko * 1 + payload.blue_wazaari * 2 + payload.blue_ippon * 3
+        if (red_calc > 0 and payload.red_score != red_calc) or (
+            blue_calc > 0 and payload.blue_score != blue_calc
+        ):
             raise HTTPException(
                 status_code=400,
-                detail="Eliminated players cannot advance in a single-elimination bracket.",
+                detail="Point totals do not match Yuko/Wazaari/Ippon breakdown.",
             )
+
+        winner_corner, win_reason = _determine_match_winner(payload, tournament_row)
+        winner_sid = m["red_student_id"] if winner_corner == "Red" else m["blue_student_id"]
+        loser_sid = m["blue_student_id"] if winner_corner == "Red" else m["red_student_id"]
+
+        # Prevent any eliminated student from playing or advancing
+        for sid_check, label in ((winner_sid, "Winner"), (loser_sid, "Opponent")):
+            part = conn.execute(
+                "SELECT status FROM tournament_participants WHERE tournament_id = ? AND student_id = ?",
+                (m["tournament_id"], sid_check),
+            ).fetchone()
+            if part and part["status"] == "Eliminated":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{label} was already eliminated and cannot participate or advance.",
+                )
+
+        nxt_match, target_corner = _resolve_next_match(conn, m)
+        if nxt_match is not None:
+            if nxt_match["status"] == "Completed":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Next-round match is already completed; cannot overwrite bracket.",
+                )
 
         _upsert_match_scores(conn, match_id, payload)
 
@@ -1671,8 +1832,8 @@ def confirm_tournament_match(
             (
                 winner_sid,
                 loser_sid,
-                payload.winner_corner,
-                payload.win_reason.strip(),
+                winner_corner,
+                win_reason,
                 actor["role"],
                 actor["id"],
                 lbl,
@@ -1680,24 +1841,42 @@ def confirm_tournament_match(
             ),
         )
 
-        # Eliminate loser
+        # Mark loser permanently Eliminated for this tournament
         conn.execute(
             "UPDATE tournament_participants SET status = 'Eliminated' WHERE tournament_id = ? AND student_id = ?",
             (m["tournament_id"], loser_sid),
         )
 
-        # Advance winner to next match or crown Champion
-        if m["next_match_id"]:
-            col = "red_student_id" if m["next_corner"] == "Red" else "blue_student_id"
+        # Advance winner to next-round slot or declare Tournament Champion
+        next_match_ready = False
+        next_round_name = None
+        champion_declared = False
+
+        if nxt_match is not None:
+            col = "red_student_id" if target_corner == "Red" else "blue_student_id"
             conn.execute(
-                f"UPDATE tournament_matches SET {col} = ? WHERE id = ?",
-                (winner_sid, m["next_match_id"]),
+                f"""
+                UPDATE tournament_matches
+                SET {col} = ?, status = 'Scheduled',
+                    updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+                WHERE id = ?
+                """,
+                (winner_sid, actor["role"], actor["id"], lbl, nxt_match["id"]),
             )
+            updated_nxt = conn.execute(
+                "SELECT red_student_id, blue_student_id FROM tournament_matches WHERE id = ?",
+                (nxt_match["id"],),
+            ).fetchone()
+            next_match_ready = bool(
+                updated_nxt and updated_nxt["red_student_id"] and updated_nxt["blue_student_id"]
+            )
+            next_round_name = nxt_match["round_name"] or f"Round {nxt_match['round_number']}"
         else:
             conn.execute(
                 "UPDATE tournament_participants SET status = 'Champion' WHERE tournament_id = ? AND student_id = ?",
                 (m["tournament_id"], winner_sid),
             )
+            champion_declared = True
 
         conn.execute(
             """
@@ -1712,10 +1891,10 @@ def confirm_tournament_match(
                 m["tournament_id"],
                 winner_sid,
                 loser_sid,
-                payload.winner_corner,
+                winner_corner,
                 payload.red_score,
                 payload.blue_score,
-                payload.win_reason.strip(),
+                win_reason,
                 actor["role"],
                 actor["id"],
                 lbl,
@@ -1726,7 +1905,32 @@ def confirm_tournament_match(
         _sync_tournament_completion(conn, m["tournament_id"])
         recompute_leaderboard_and_history(conn)
         conn.commit()
-        return {"message": "Match confirmed and bracket updated", "winner_student_id": winner_sid}
+
+        winner_row = conn.execute(
+            "SELECT name FROM students WHERE id = ?", (winner_sid,)
+        ).fetchone()
+        winner_name = winner_row["name"] if winner_row else ""
+
+        return {
+            "message": (
+                f"{winner_name} crowned Tournament Champion!"
+                if champion_declared
+                else f"{winner_name} advanced to {next_round_name} ({target_corner} Corner)"
+            ),
+            "match_id": match_id,
+            "winner_student_id": winner_sid,
+            "loser_student_id": loser_sid,
+            "winner_corner": winner_corner,
+            "win_reason": win_reason,
+            "next_match_id": nxt_match["id"] if nxt_match else None,
+            "next_corner": target_corner if nxt_match else "",
+            "next_round_name": next_round_name,
+            "next_match_ready": next_match_ready,
+            "champion_declared": champion_declared,
+        }
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 

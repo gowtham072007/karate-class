@@ -568,6 +568,191 @@ def test_kumite_tournament_bracket_scoring_and_leaderboard():
     api.delete_student(f3["id"], actor=master_actor)
 
 
+def test_eight_student_full_knockout_progression():
+    """Verify full 8-player bracket: 4 Quarter-Finals -> 2 Semi-Finals -> 1 Final -> 1 Champion."""
+    assert tour_api._round_name(1, 5) == "Round of 32"
+    assert tour_api._round_name(2, 5) == "Round of 16"
+    assert tour_api._round_name(3, 5) == "Quarter-Finals"
+    assert tour_api._round_name(4, 5) == "Semi-Finals"
+    assert tour_api._round_name(5, 5) == "Final"
+
+    master_res = api.master_login(LoginRequest(username="master1", password="MasterPassword123"))
+    master_actor = _actor_from_token(master_res["token"])
+
+    fighters = []
+    for i in range(1, 9):
+        fighters.append(
+            api.create_student(
+                StudentCreate(
+                    student_code=f"KRT-8P-{i:02d}",
+                    name=f"Fighter {i}",
+                    age=16,
+                    gender="Male",
+                    phone=f"910000000{i}",
+                    joining_date="2026-12-01",
+                    belt_rank="Black Belt",
+                ),
+                actor=master_actor,
+            )
+        )
+
+    t_detail = tour_api.create_tournament(
+        TournamentCreate(
+            name="Monthly 8-Fighter Knockout Championship",
+            tournament_type="Monthly",
+            scheduled_date="2026-12-04",
+            pairing_mode="manual",
+        ),
+        actor=master_actor,
+    )
+    tid = t_detail["tournament"]["id"]
+
+    reg = tour_api.register_participants(
+        tid,
+        TournamentRegisterParticipants(student_ids=[f["id"] for f in fighters]),
+        actor=master_actor,
+    )
+    assert reg["added"] == 8
+
+    gen = tour_api.generate_knockout_bracket(
+        tid,
+        TournamentGenerateBracket(
+            pairing_mode="manual",
+            ordered_student_ids=[f["id"] for f in fighters],
+        ),
+        actor=master_actor,
+    )
+    assert gen["matches_generated"] == 7  # 4 QF + 2 SF + 1 Final
+
+    det = tour_api.get_tournament_detail(tid, actor=master_actor)
+    assert [r["round_name"] for r in det["rounds"]] == [
+        "Quarter-Finals",
+        "Semi-Finals",
+        "Final",
+    ]
+    qfs = [m for m in det["matches"] if m["round_number"] == 1]
+    sfs = [m for m in det["matches"] if m["round_number"] == 2]
+    finals = [m for m in det["matches"] if m["round_number"] == 3]
+    assert len(qfs) == 4
+    assert len(sfs) == 2
+    assert len(finals) == 1
+    assert all(not m["is_bye"] for m in qfs)
+
+    # Confirm all 4 Quarter-Final matches using automatic winner detection (winner_corner=None)
+    # QF1 & QF3 -> Blue wins; QF2 & QF4 -> Red wins
+    expected_sf_players = {}
+    for idx, qf in enumerate(qfs):
+        if idx % 2 == 0:
+            # Blue wins automatically
+            res = tour_api.confirm_tournament_match(
+                qf["id"],
+                TournamentMatchConfirm(
+                    red_score=1,
+                    blue_score=5,
+                    red_yuko=1,
+                    blue_ippon=1,
+                    blue_wazaari=1,
+                    win_reason="Points (Full Time)",
+                ),
+                actor=master_actor,
+            )
+            winner_id = qf["blue_student_id"]
+            loser_id = qf["red_student_id"]
+        else:
+            # Red wins automatically
+            res = tour_api.confirm_tournament_match(
+                qf["id"],
+                TournamentMatchConfirm(
+                    red_score=4,
+                    blue_score=2,
+                    red_wazaari=2,
+                    blue_wazaari=1,
+                    win_reason="Points (Full Time)",
+                ),
+                actor=master_actor,
+            )
+            winner_id = qf["red_student_id"]
+            loser_id = qf["blue_student_id"]
+
+        assert res["winner_student_id"] == winner_id
+        assert res["loser_student_id"] == loser_id
+        assert res["next_match_id"] == sfs[idx // 2]["id"]
+        assert res["next_corner"] == ("Red" if idx % 2 == 0 else "Blue")
+        assert res["next_match_ready"] is (idx % 2 == 1)
+
+        expected_sf_players[(idx // 2, res["next_corner"])] = winner_id
+
+        # Duplicate confirmation must be blocked
+        with pytest.raises(HTTPException) as dup_confirm:
+            tour_api.confirm_tournament_match(
+                qf["id"],
+                TournamentMatchConfirm(red_score=4, blue_score=2),
+                actor=master_actor,
+            )
+        assert dup_confirm.value.status_code == 400
+
+    det_after_qf = tour_api.get_tournament_detail(tid, actor=master_actor)
+    sfs_ready = [m for m in det_after_qf["matches"] if m["round_number"] == 2]
+    assert sfs_ready[0]["red_student_id"] == expected_sf_players[(0, "Red")]
+    assert sfs_ready[0]["blue_student_id"] == expected_sf_players[(0, "Blue")]
+    assert sfs_ready[1]["red_student_id"] == expected_sf_players[(1, "Red")]
+    assert sfs_ready[1]["blue_student_id"] == expected_sf_players[(1, "Blue")]
+
+    # Confirm both Semi-Finals -> Red wins SF1, Blue wins SF2
+    sf1_res = tour_api.confirm_tournament_match(
+        sfs_ready[0]["id"],
+        TournamentMatchConfirm(red_score=6, blue_score=3),
+        actor=master_actor,
+    )
+    assert sf1_res["next_corner"] == "Red"
+    assert sf1_res["next_match_ready"] is False
+
+    sf2_res = tour_api.confirm_tournament_match(
+        sfs_ready[1]["id"],
+        TournamentMatchConfirm(red_score=2, blue_score=5),
+        actor=master_actor,
+    )
+    assert sf2_res["next_corner"] == "Blue"
+    assert sf2_res["next_match_ready"] is True
+
+    det_after_sf = tour_api.get_tournament_detail(tid, actor=master_actor)
+    final_ready = [m for m in det_after_sf["matches"] if m["round_number"] == 3][0]
+    assert final_ready["red_student_id"] == sf1_res["winner_student_id"]
+    assert final_ready["blue_student_id"] == sf2_res["winner_student_id"]
+
+    # Contradicting winner_corner vs score must fail with 400
+    with pytest.raises(HTTPException) as mismatch_exc:
+        tour_api.confirm_tournament_match(
+            final_ready["id"],
+            TournamentMatchConfirm(red_score=7, blue_score=1, winner_corner="Blue"),
+            actor=master_actor,
+        )
+    assert mismatch_exc.value.status_code == 400
+
+    # Confirm Final -> Red wins & is crowned Champion
+    final_res = tour_api.confirm_tournament_match(
+        final_ready["id"],
+        TournamentMatchConfirm(red_score=8, blue_score=0, win_reason="Winning Gap (8 pts)"),
+        actor=master_actor,
+    )
+    assert final_res["champion_declared"] is True
+    assert final_res["next_match_id"] is None
+
+    det_final = tour_api.get_tournament_detail(tid, actor=master_actor)
+    assert det_final["tournament"]["status"] == "Completed"
+    assert det_final["tournament"]["champion_student_id"] == final_ready["red_student_id"]
+
+    statuses = {p["student_id"]: p["status"] for p in det_final["participants"]}
+    assert statuses[final_ready["red_student_id"]] == "Champion"
+    eliminated_count = sum(1 for st in statuses.values() if st == "Eliminated")
+    assert eliminated_count == 7
+
+    # Clean up 8-player test records
+    tour_api.delete_tournament(tid, actor=master_actor)
+    for f in fighters:
+        api.delete_student(f["id"], actor=master_actor)
+
+
 def test_frontend_dist_exists():
     dist_index = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html"
     assert dist_index.exists()

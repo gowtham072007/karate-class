@@ -291,6 +291,7 @@ export default function TournamentMatchScoreboard({
   };
 
   const requestConfirmResult = () => {
+    if (confirming || match.status === "Completed") return;
     if (outcome.winner !== "Red" && outcome.winner !== "Blue") {
       notify("Match is tied! Award a point or select Hantei winner to advance.", "error");
       return;
@@ -299,17 +300,19 @@ export default function TournamentMatchScoreboard({
     setPendingAction({
       title: "Confirm Match Result & Update Bracket",
       message: `Declare ${winnerName} (${outcome.winner === "Red" ? "AKA" : "AO"}) as the winner by "${outcome.reason}" (${redScore} - ${blueScore}) and advance to the next round?`,
-      confirmText: "Confirm Winner",
+      confirmText: "Confirm & Advance",
       run: async () => {
         setConfirming(true);
         try {
-          await api.confirmTournamentMatch(match.id, {
+          const res = await api.confirmTournamentMatch(match.id, {
             ...buildPayload(),
             winner_corner: outcome.winner,
+            kiken_corner: kikenCorner,
+            hantei_winner: hanteiWinner,
             win_reason: outcome.reason,
           });
-          notify(`${winnerName} advances in the bracket!`);
-          onConfirmed?.();
+          notify(res.message || `${winnerName} advances in the bracket!`);
+          onConfirmed?.(res);
         } catch (err) {
           notify(err.message, "error");
         } finally {
@@ -741,14 +744,17 @@ export default function TournamentMatchScoreboard({
 
       <ConfirmDialog
         open={Boolean(pendingAction)}
-        onClose={() => setPendingAction(null)}
-        onConfirm={() => {
-          pendingAction?.run?.();
+        onClose={() => {
+          if (!confirming) setPendingAction(null);
+        }}
+        onConfirm={async () => {
+          await pendingAction?.run?.();
           setPendingAction(null);
         }}
         title={pendingAction?.title || "Confirm"}
         message={pendingAction?.message || ""}
         confirmText={pendingAction?.confirmText || "Confirm"}
+        loading={confirming}
       />
     </div>
   );

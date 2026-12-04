@@ -116,19 +116,19 @@ export default function TournamentsView({ notify }) {
   }, [typeFilter, search, selectedId, notify]);
 
   const loadDetail = useCallback(
-    async (tid) => {
+    async (tid, silent = false) => {
       if (!tid) {
         setDetail(null);
         return;
       }
-      setLoadingDetail(true);
+      if (!silent) setLoadingDetail(true);
       try {
         const d = await api.getTournamentDetail(tid);
         setDetail(d);
       } catch (err) {
         notify(err.message, "error");
       } finally {
-        setLoadingDetail(false);
+        if (!silent) setLoadingDetail(false);
       }
     },
     [notify]
@@ -1194,7 +1194,7 @@ export default function TournamentsView({ notify }) {
                                           </div>
 
                                           {/* Footer Action */}
-                                          {readyToScore && (
+                                          {readyToScore ? (
                                             <button
                                               type="button"
                                               onClick={() => setActiveMatch(m)}
@@ -1203,15 +1203,18 @@ export default function TournamentsView({ notify }) {
                                               <Play className="w-3 h-3" />
                                               Open Kumite Scoreboard
                                             </button>
-                                          )}
-                                          {m.status === "Completed" && (
+                                          ) : m.status === "Completed" ? (
                                             <div className="px-3 py-1 bg-emerald-50 text-[10px] font-bold text-emerald-800 flex items-center justify-between">
                                               <span className="truncate">
                                                 Winner: {m.winner_name}
                                               </span>
                                               <span>{m.win_reason}</span>
                                             </div>
-                                          )}
+                                          ) : !m.is_bye ? (
+                                            <div className="px-3 py-1 bg-zinc-50 text-[10px] font-semibold text-zinc-500 text-center">
+                                              Waiting for feeder match winner...
+                                            </div>
+                                          ) : null}
                                         </div>
                                       );
                                     })}
@@ -1579,9 +1582,12 @@ export default function TournamentsView({ notify }) {
           tournament={activeTournament}
           onClose={() => setActiveMatch(null)}
           onConfirmed={async () => {
+            const tidToRefresh = activeTournament.id;
             setActiveMatch(null);
-            await loadDetail(activeTournament.id);
-            await loadTournaments();
+            await Promise.all([
+              loadDetail(tidToRefresh, true),
+              loadTournaments(),
+            ]);
           }}
           notify={notify}
         />

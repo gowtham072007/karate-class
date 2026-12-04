@@ -282,11 +282,14 @@ class TournamentMatchScoreUpdate(BaseModel):
 
 
 class TournamentMatchConfirm(TournamentMatchScoreUpdate):
-    winner_corner: Literal["Red", "Blue"]
+    winner_corner: Optional[Literal["Red", "Blue"]] = None
+    kiken_corner: Literal["None", "Red", "Blue"] = "None"
+    hantei_winner: Literal["None", "Red", "Blue"] = "None"
     win_reason: str = Field("Points", min_length=1, max_length=100)
 
 
 class TournamentMatchCorrect(TournamentMatchConfirm):
+    winner_corner: Literal["Red", "Blue"]
     correction_reason: str = Field(..., min_length=3, max_length=300)
 
 
