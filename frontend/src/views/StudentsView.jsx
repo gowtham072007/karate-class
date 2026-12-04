@@ -11,10 +11,12 @@ import {
   Calendar,
   Award,
   CheckCircle2,
+  Camera,
 } from "lucide-react";
 import { api } from "../api";
 import Modal from "../components/Modal";
 import ConfirmDialog from "../components/ConfirmDialog";
+import StudentAvatar from "../components/StudentAvatar";
 import {
   BELT_RANKS,
   formatCurrency,
@@ -34,6 +36,7 @@ const emptyStudentForm = {
   belt_rank: "White Belt",
   monthly_fee: 1500,
   status: "Active",
+  photo_url: "",
   notes: "",
 };
 
@@ -58,6 +61,7 @@ export default function StudentsView({
   const [editingStudent, setEditingStudent] = useState(null);
   const [form, setForm] = useState(emptyStudentForm);
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailData, setDetailData] = useState(null);
@@ -127,9 +131,36 @@ export default function StudentsView({
       belt_rank: stu.belt_rank || "White Belt",
       monthly_fee: stu.monthly_fee,
       status: stu.status,
+      photo_url: stu.photo_url || "",
       notes: stu.notes || "",
     });
     setFormOpen(true);
+  };
+
+  const handlePhotoFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      notify("Photo must be under 3 MB", "error");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      setUploadingPhoto(true);
+      try {
+        const res = await api.uploadStudentPhoto({
+          filename: file.name,
+          content_base64: String(reader.result),
+        });
+        setForm((prev) => ({ ...prev, photo_url: res.photo_url }));
+        notify("Student photo uploaded");
+      } catch (err) {
+        notify(err.message, "error");
+      } finally {
+        setUploadingPhoto(false);
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const openViewModal = async (stu) => {
@@ -355,8 +386,13 @@ export default function StudentsView({
                       {stu.student_code}
                     </td>
                     <td className="py-3 px-4">
-                      <p className="font-bold text-zinc-950">{stu.name}</p>
-                      <p className="text-xs text-zinc-500">{stu.belt_rank}</p>
+                      <div className="flex items-center gap-2.5">
+                        <StudentAvatar name={stu.name} photoUrl={stu.photo_url} size="sm" />
+                        <div>
+                          <p className="font-bold text-zinc-950">{stu.name}</p>
+                          <p className="text-xs text-zinc-500">{stu.belt_rank}</p>
+                        </div>
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-zinc-700">
                       {stu.age} yrs • {stu.gender}
@@ -436,6 +472,44 @@ export default function StudentsView({
         maxWidth="max-w-2xl"
       >
         <form onSubmit={handleSaveStudent} className="space-y-4">
+          {/* Student Photo Upload */}
+          <div className="flex flex-wrap items-center gap-4 p-3 rounded-xl bg-zinc-50 border border-zinc-200">
+            <StudentAvatar
+              name={form.name || "K"}
+              photoUrl={form.photo_url}
+              size="lg"
+            />
+            <div className="flex-1 min-w-[200px]">
+              <p className="text-xs font-bold uppercase text-zinc-700">
+                Student Photo (Optional)
+              </p>
+              <p className="text-[11px] text-zinc-500">
+                Shown on Kumite Tournament Scoreboard &amp; Leaderboard
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold cursor-pointer">
+                <Camera className="w-3.5 h-3.5 text-red-500" />
+                {uploadingPhoto ? "Uploading..." : "Upload Photo"}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handlePhotoFileChange}
+                  className="hidden"
+                />
+              </label>
+              {form.photo_url && (
+                <button
+                  type="button"
+                  onClick={() => setForm((prev) => ({ ...prev, photo_url: "" }))}
+                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-zinc-600 bg-zinc-200 hover:bg-zinc-300 cursor-pointer"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-bold uppercase text-zinc-600 mb-1">

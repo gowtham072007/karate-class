@@ -34,6 +34,7 @@ class StudentCreate(BaseModel):
     belt_rank: str = Field("White Belt", max_length=60)
     monthly_fee: float = Field(1500, ge=0)
     status: Literal["Active", "Inactive"] = "Active"
+    photo_url: str = Field("", max_length=300)
     notes: str = Field("", max_length=400)
 
 
@@ -200,3 +201,94 @@ class AdminAccountUpdate(BaseModel):
     password: Optional[str] = Field(None, max_length=128)
     recovery_key: Optional[str] = Field(None, max_length=80)
     is_active: bool = True
+
+
+# ---------------- KUMITE TOURNAMENT MODELS ----------------
+
+
+class TournamentSettingsUpdate(BaseModel):
+    weekly_tournament_enabled: bool = True
+    monthly_tournament_enabled: bool = True
+
+
+class TournamentCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=140)
+    tournament_type: Literal["Weekly", "Monthly"]
+    scheduled_date: str = Field(..., min_length=8, max_length=20)
+    pairing_mode: Literal["random", "manual"] = "random"
+    is_enabled: bool = True
+    is_published: bool = True
+    match_duration_seconds: int = Field(120, ge=15, le=1800)
+    winning_gap: int = Field(8, ge=0, le=50)
+    max_penalties: int = Field(4, ge=1, le=10)
+    use_senshu: bool = True
+    notes: str = Field("", max_length=400)
+
+
+class TournamentUpdate(TournamentCreate):
+    pass
+
+
+class TournamentCategoryCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    age_group: str = Field("All Ages", max_length=60)
+    min_age: int = Field(0, ge=0, le=100)
+    max_age: int = Field(100, ge=0, le=100)
+    gender: Literal["All", "Male", "Female", "Other"] = "All"
+    belt_group: str = Field("All Belts", max_length=100)
+
+
+class TournamentRegisterParticipants(BaseModel):
+    select_all_eligible: bool = False
+    student_ids: List[int] = Field(default_factory=list)
+    category_id: Optional[int] = None
+    min_age: Optional[int] = Field(None, ge=0, le=100)
+    max_age: Optional[int] = Field(None, ge=0, le=100)
+    gender: Optional[Literal["All", "Male", "Female", "Other"]] = None
+    belt_rank: Optional[str] = None
+
+
+class TournamentGenerateBracket(BaseModel):
+    pairing_mode: Literal["random", "manual"] = "random"
+    category_id: Optional[int] = None
+    ordered_student_ids: Optional[List[int]] = None
+
+
+class TournamentPairingItem(BaseModel):
+    match_id: int
+    red_student_id: Optional[int] = None
+    blue_student_id: Optional[int] = None
+
+
+class TournamentPairingsUpdate(BaseModel):
+    pairings: List[TournamentPairingItem]
+
+
+class TournamentMatchScoreUpdate(BaseModel):
+    red_score: int = Field(0, ge=0)
+    blue_score: int = Field(0, ge=0)
+    red_yuko: int = Field(0, ge=0)
+    red_wazaari: int = Field(0, ge=0)
+    red_ippon: int = Field(0, ge=0)
+    blue_yuko: int = Field(0, ge=0)
+    blue_wazaari: int = Field(0, ge=0)
+    blue_ippon: int = Field(0, ge=0)
+    red_penalties: int = Field(0, ge=0)
+    blue_penalties: int = Field(0, ge=0)
+    senshu: Literal["None", "Red", "Blue"] = "None"
+    duration_seconds: int = Field(120, ge=0)
+    elapsed_seconds: int = Field(0, ge=0)
+    notes: str = Field("", max_length=300)
+
+
+class TournamentMatchConfirm(TournamentMatchScoreUpdate):
+    winner_corner: Literal["Red", "Blue"]
+    win_reason: str = Field("Points", min_length=1, max_length=100)
+
+
+class TournamentMatchCorrect(TournamentMatchConfirm):
+    correction_reason: str = Field(..., min_length=3, max_length=300)
+
+
+class TournamentPublishUpdate(BaseModel):
+    is_published: bool

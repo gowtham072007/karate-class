@@ -1,0 +1,2077 @@
+import base64
+import math
+import random
+import re
+import sqlite3
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from .auth import require_any_admin
+from .database import DB_PATH, get_connection
+from .models import (
+    TournamentCategoryCreate,
+    TournamentCreate,
+    TournamentGenerateBracket,
+    TournamentMatchConfirm,
+    TournamentMatchCorrect,
+    TournamentMatchScoreUpdate,
+    TournamentPairingsUpdate,
+    TournamentPublishUpdate,
+    TournamentRegisterParticipants,
+    TournamentSettingsUpdate,
+    TournamentUpdate,
+)
+
+router = APIRouter()
+
+MEDIA_DIR = DB_PATH.parent / "uploads" / "students"
+
+
+class StudentPhotoUpload(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=140)
+    content_base64: str = Field(..., min_length=10)
+    student_id: Optional[int] = None
+
+
+def _actor_label(actor: Dict[str, Any]) -> str:
+    return f"{actor['full_name']} (@{actor['username']})"
+
+
+def _age_group_for(age: int) -> str:
+    if age < 10:
+        return "Under 10"
+    if age <= 13:
+        return "10-13 Years"
+    if age <= 17:
+        return "14-17 Years"
+    return "18+ Senior"
+
+
+def _round_name(round_number: int, total_rounds: int) -> str:
+    remaining_from_end = total_rounds - round_number
+    if remaining_from_end == 0:
+        return "Final"
+    if remaining_from_end == 1:
+        return "Semi-Finals"
+    if remaining_from_end == 2:
+        return "Quarter-Finals"
+    if remaining_from_end == 3:
+        return "Round of 16"
+    return f"Round {round_number}"
+
+
+def _dict_rows(rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
+    return [dict(r) for r in rows]
+
+
+def _get_tournament_settings_map(conn: sqlite3.Connection) -> Dict[str, bool]:
+    rows = conn.execute(
+        "SELECT key, value FROM academy_settings WHERE key IN ('weekly_tournament_enabled', 'monthly_tournament_enabled')"
+    ).fetchall()
+    raw = {r["key"]: r["value"] for r in rows}
+    return {
+        "weekly_tournament_enabled": raw.get("weekly_tournament_enabled", "1") == "1",
+        "monthly_tournament_enabled": raw.get("monthly_tournament_enabled", "1") == "1",
+    }
+
+
+def _recompute_round_statuses(conn: sqlite3.Connection, tournament_id: int) -> None:
+    rounds = conn.execute(
+        "SELECT id FROM tournament_rounds WHERE tournament_id = ? ORDER BY round_number ASC",
+        (tournament_id,),
+    ).fetchall()
+    for rnd in rounds:
+        matches = conn.execute(
+            "SELECT status FROM tournament_matches WHERE round_id = ?",
+            (rnd["id"],),
+        ).fetchall()
+        if not matches:
+            continue
+        statuses = {m["status"] for m in matches}
+        if statuses.issubset({"Completed", "Bye"}):
+            new_status = "Completed"
+        elif "Live" in statuses or "Completed" in statuses:
+            new_status = "In Progress"
+        else:
+            new_status = "Pending"
+        conn.execute(
+            "UPDATE tournament_rounds SET status = ? WHERE id = ?",
+            (new_status, rnd["id"]),
+        )
+
+
+def recompute_leaderboard_and_history(conn: sqlite3.Connection) -> None:
+    """Recompute persistent Weekly, Monthly, and Overall leaderboards and tournament history."""
+    tournaments = _dict_rows(
+        conn.execute(
+            """
+            SELECT t.*, s.name AS champion_name
+            FROM tournaments t
+            LEFT JOIN students s ON t.champion_student_id = s.id
+            """
+        ).fetchall()
+    )
+    t_by_id = {t["id"]: t for t in tournaments}
+
+    # Sync tournament_history for all completed tournaments
+    for t in tournaments:
+        tid = t["id"]
+        if t["status"] != "Completed" or not t["champion_student_id"]:
+            conn.execute("DELETE FROM tournament_history WHERE tournament_id = ?", (tid,))
+            continue
+
+        part_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM tournament_participants WHERE tournament_id = ?",
+            (tid,),
+        ).fetchone()["c"]
+        completed_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM tournament_matches WHERE tournament_id = ? AND status = 'Completed' AND is_bye = 0",
+            (tid,),
+        ).fetchone()["c"]
+
+        # Runner-up is loser of the Final match (next_match_id IS NULL)
+        final_match = conn.execute(
+            """
+            SELECT m.loser_student_id, s.name AS loser_name
+            FROM tournament_matches m
+            LEFT JOIN students s ON m.loser_student_id = s.id
+            WHERE m.tournament_id = ? AND m.next_match_id IS NULL AND m.status = 'Completed'
+            ORDER BY m.id DESC
+            LIMIT 1
+            """,
+            (tid,),
+        ).fetchone()
+        runner_up_id = final_match["loser_student_id"] if final_match else None
+        runner_up_name = (final_match["loser_name"] or "") if final_match else ""
+
+        completed_at = t["updated_at"] or t["scheduled_date"]
+        conn.execute(
+            """
+            INSERT INTO tournament_history (
+                tournament_id, tournament_name, tournament_type, scheduled_date,
+                participant_count, matches_completed, champion_student_id, champion_name,
+                runner_up_student_id, runner_up_name, is_published, completed_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(tournament_id) DO UPDATE SET
+                tournament_name = excluded.tournament_name,
+                tournament_type = excluded.tournament_type,
+                scheduled_date = excluded.scheduled_date,
+                participant_count = excluded.participant_count,
+                matches_completed = excluded.matches_completed,
+                champion_student_id = excluded.champion_student_id,
+                champion_name = excluded.champion_name,
+                runner_up_student_id = excluded.runner_up_student_id,
+                runner_up_name = excluded.runner_up_name,
+                is_published = excluded.is_published,
+                completed_at = excluded.completed_at,
+                updated_at = datetime('now')
+            """,
+            (
+                tid,
+                t["name"],
+                t["tournament_type"],
+                t["scheduled_date"],
+                int(part_count),
+                int(completed_count),
+                t["champion_student_id"],
+                t["champion_name"] or "",
+                runner_up_id,
+                runner_up_name,
+                int(t["is_published"]),
+                completed_at,
+            ),
+        )
+
+    # Clear and recompute tournament_leaderboard from published tournaments only
+    conn.execute("DELETE FROM tournament_leaderboard")
+
+    published_tids = {t["id"] for t in tournaments if int(t["is_published"]) == 1}
+    if not published_tids:
+        return
+
+    stats: Dict[str, Dict[int, Dict[str, Any]]] = {
+        "Weekly": {},
+        "Monthly": {},
+        "Overall": {},
+    }
+
+    def ensure_entry(bucket: str, sid: int) -> Dict[str, Any]:
+        if sid not in stats[bucket]:
+            stats[bucket][sid] = {
+                "tournaments": set(),
+                "championships_won": 0,
+                "matches_played": 0,
+                "matches_won": 0,
+                "matches_lost": 0,
+                "total_points_scored": 0,
+                "last_win_date": "",
+            }
+        return stats[bucket][sid]
+
+    # Count participation from published tournaments
+    part_rows = conn.execute(
+        """
+        SELECT tp.tournament_id, tp.student_id, t.tournament_type
+        FROM tournament_participants tp
+        JOIN tournaments t ON tp.tournament_id = t.id
+        WHERE t.is_published = 1
+        """
+    ).fetchall()
+    for p in part_rows:
+        ttype = p["tournament_type"]
+        sid = p["student_id"]
+        tid = p["tournament_id"]
+        ensure_entry(ttype, sid)["tournaments"].add(tid)
+        ensure_entry("Overall", sid)["tournaments"].add(tid)
+
+    # Count category/tournament championships from published completed tournaments
+    for t in tournaments:
+        if int(t["is_published"]) != 1:
+            continue
+        ttype = t["tournament_type"]
+        # Count category champions if categories have champions, else tournament champion
+        cat_champs = conn.execute(
+            """
+            SELECT champion_student_id FROM tournament_categories
+            WHERE tournament_id = ? AND champion_student_id IS NOT NULL
+            """,
+            (t["id"],),
+        ).fetchall()
+        champ_ids = [r["champion_student_id"] for r in cat_champs]
+        if not champ_ids and t["champion_student_id"]:
+            champ_ids = [t["champion_student_id"]]
+        for cid in champ_ids:
+            for b in (ttype, "Overall"):
+                ent = ensure_entry(b, cid)
+                ent["championships_won"] += 1
+                if t["scheduled_date"] > ent["last_win_date"]:
+                    ent["last_win_date"] = t["scheduled_date"]
+
+    # Count non-bye completed match wins, losses & scored points
+    match_rows = conn.execute(
+        """
+        SELECT m.tournament_id, m.red_student_id, m.blue_student_id,
+               m.winner_student_id, m.loser_student_id,
+               COALESCE(ms.red_score, 0) AS red_score,
+               COALESCE(ms.blue_score, 0) AS blue_score,
+               t.tournament_type, t.scheduled_date
+        FROM tournament_matches m
+        JOIN tournaments t ON m.tournament_id = t.id
+        LEFT JOIN tournament_match_scores ms ON m.id = ms.match_id
+        WHERE t.is_published = 1
+          AND m.status = 'Completed'
+          AND m.is_bye = 0
+          AND m.winner_student_id IS NOT NULL
+          AND m.loser_student_id IS NOT NULL
+        """
+    ).fetchall()
+
+    for m in match_rows:
+        ttype = m["tournament_type"]
+        wid = m["winner_student_id"]
+        lid = m["loser_student_id"]
+        sdate = m["scheduled_date"]
+
+        for b in (ttype, "Overall"):
+            w_ent = ensure_entry(b, wid)
+            w_ent["matches_played"] += 1
+            w_ent["matches_won"] += 1
+            if sdate > w_ent["last_win_date"]:
+                w_ent["last_win_date"] = sdate
+
+            l_ent = ensure_entry(b, lid)
+            l_ent["matches_played"] += 1
+            l_ent["matches_lost"] += 1
+
+            if m["red_student_id"]:
+                pts = int(m["red_score"] or 0)
+                ensure_entry(b, m["red_student_id"])["total_points_scored"] += pts
+            if m["blue_student_id"]:
+                pts = int(m["blue_score"] or 0)
+                ensure_entry(b, m["blue_student_id"])["total_points_scored"] += pts
+
+    for b, bucket_map in stats.items():
+        ranked: List[Tuple[int, Dict[str, Any], int]] = []
+        for sid, ent in bucket_map.items():
+            # Only rank students with at least 1 match or championship, or participated
+            pts = ent["matches_won"] * 3 + ent["championships_won"] * 10
+            ranked.append((sid, ent, pts))
+
+        ranked.sort(
+            key=lambda x: (
+                -x[1]["championships_won"],
+                -x[1]["matches_won"],
+                -x[2],
+                -x[1]["total_points_scored"],
+                x[1]["matches_lost"],
+                x[0],
+            )
+        )
+
+        for idx, (sid, ent, pts) in enumerate(ranked, start=1):
+            conn.execute(
+                """
+                INSERT INTO tournament_leaderboard (
+                    student_id, tournament_type, tournaments_played, championships_won,
+                    matches_played, matches_won, matches_lost, total_points_scored,
+                    ranking_points, current_rank, last_win_date, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                """,
+                (
+                    sid,
+                    b,
+                    len(ent["tournaments"]),
+                    ent["championships_won"],
+                    ent["matches_played"],
+                    ent["matches_won"],
+                    ent["matches_lost"],
+                    ent["total_points_scored"],
+                    pts,
+                    idx,
+                    ent["last_win_date"],
+                ),
+            )
+
+
+def _generate_bracket_for_group(
+    conn: sqlite3.Connection,
+    tournament: Dict[str, Any],
+    participants: List[Dict[str, Any]],
+    category_id: Optional[int],
+    pairing_mode: str,
+    ordered_student_ids: Optional[List[int]],
+    actor: Dict[str, Any],
+) -> int:
+    """Create a complete single-elimination bracket with bye handling and return match count."""
+    tid = tournament["id"]
+    n = len(participants)
+    if n < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="At least 2 participants are required to generate a knockout bracket.",
+        )
+
+    # Clear existing rounds & matches for this scope (only if none are completed)
+    if category_id is not None:
+        done_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM tournament_matches WHERE tournament_id = ? AND category_id = ? AND status = 'Completed'",
+            (tid, category_id),
+        ).fetchone()["c"]
+        if done_count > 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot regenerate bracket after matches have been completed in this category.",
+            )
+        conn.execute(
+            "UPDATE tournament_matches SET next_match_id = NULL WHERE tournament_id = ? AND category_id = ?",
+            (tid, category_id),
+        )
+        conn.execute(
+            "DELETE FROM tournament_matches WHERE tournament_id = ? AND category_id = ?",
+            (tid, category_id),
+        )
+        conn.execute(
+            "DELETE FROM tournament_rounds WHERE tournament_id = ? AND category_id = ?",
+            (tid, category_id),
+        )
+    else:
+        done_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM tournament_matches WHERE tournament_id = ? AND category_id IS NULL AND status = 'Completed'",
+            (tid,),
+        ).fetchone()["c"]
+        if done_count > 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot regenerate bracket after matches have been completed.",
+            )
+        conn.execute(
+            "UPDATE tournament_matches SET next_match_id = NULL WHERE tournament_id = ? AND category_id IS NULL",
+            (tid,),
+        )
+        conn.execute(
+            "DELETE FROM tournament_matches WHERE tournament_id = ? AND category_id IS NULL",
+            (tid,),
+        )
+        conn.execute(
+            "DELETE FROM tournament_rounds WHERE tournament_id = ? AND category_id IS NULL",
+            (tid,),
+        )
+
+    # Order participants
+    ordered = list(participants)
+    if pairing_mode == "manual" and ordered_student_ids:
+        pos_map = {sid: idx for idx, sid in enumerate(ordered_student_ids)}
+        ordered.sort(key=lambda p: (pos_map.get(p["student_id"], 999999), p["id"]))
+    elif pairing_mode == "random":
+        random.shuffle(ordered)
+    else:
+        ordered.sort(key=lambda p: (p["seed_order"], p["id"]))
+
+    # Reset participant statuses & update seed_order
+    for idx, p in enumerate(ordered, start=1):
+        conn.execute(
+            "UPDATE tournament_participants SET seed_order = ?, status = 'Active' WHERE id = ?",
+            (idx, p["id"]),
+        )
+
+    bracket_size = 1 << (n - 1).bit_length()
+    total_rounds = int(math.log2(bracket_size))
+    r1_matches = bracket_size // 2
+    num_byes = bracket_size - n
+
+    lbl = _actor_label(actor)
+    round_ids: Dict[int, int] = {}
+    matches_by_round: Dict[int, List[int]] = {}
+
+    # Create rounds from Final down or 1..total_rounds; create matches top-down from Final to Round 1 so next_match_id exists!
+    for r in range(1, total_rounds + 1):
+        cur = conn.execute(
+            """
+            INSERT INTO tournament_rounds (tournament_id, category_id, round_number, round_name, status)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                tid,
+                category_id,
+                r,
+                _round_name(r, total_rounds),
+                "In Progress" if r == 1 else "Pending",
+            ),
+        )
+        round_ids[r] = cur.lastrowid
+
+    # Create matches from Final (total_rounds) down to Round 1
+    for r in range(total_rounds, 0, -1):
+        num_m = bracket_size // (2 ** r)
+        matches_by_round[r] = []
+        next_ids = matches_by_round.get(r + 1, [])
+        for m_idx in range(num_m):
+            next_mid = next_ids[m_idx // 2] if next_ids else None
+            next_corner = ("Red" if m_idx % 2 == 0 else "Blue") if next_mid else ""
+            slot = f"R{r}-M{m_idx + 1}"
+            cur = conn.execute(
+                """
+                INSERT INTO tournament_matches (
+                    tournament_id, category_id, round_id, round_number, match_order,
+                    bracket_slot, next_match_id, next_corner, status,
+                    created_by_role, created_by_id, created_by_name,
+                    updated_by_role, updated_by_id, updated_by_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Scheduled', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tid,
+                    category_id,
+                    round_ids[r],
+                    r,
+                    m_idx,
+                    slot,
+                    next_mid,
+                    next_corner,
+                    actor["role"],
+                    actor["id"],
+                    lbl,
+                    actor["role"],
+                    actor["id"],
+                    lbl,
+                ),
+            )
+            mid = cur.lastrowid
+            matches_by_round[r].append(mid)
+            conn.execute(
+                """
+                INSERT INTO tournament_match_scores (match_id, duration_seconds)
+                VALUES (?, ?)
+                """,
+                (mid, int(tournament["match_duration_seconds"])),
+            )
+
+    # Distribute byes evenly across Round 1 matches (prefer odd indices first so pairs stay balanced)
+    all_r1_indices = list(range(r1_matches))
+    bye_order_candidates = [i for i in all_r1_indices if i % 2 == 1] + [
+        i for i in all_r1_indices if i % 2 == 0
+    ]
+    bye_indices = set(bye_order_candidates[:num_byes])
+
+    # Fill Round 1 Red slots first, then Blue slots for non-bye matches
+    r1_mids = matches_by_round[1]
+    red_players = ordered[:r1_matches]
+    blue_players = ordered[r1_matches:]
+    blue_cursor = 0
+
+    for m_idx, mid in enumerate(r1_mids):
+        red_sid = red_players[m_idx]["student_id"]
+        if m_idx in bye_indices:
+            # Bye match: Red player automatically advances!
+            conn.execute(
+                """
+                UPDATE tournament_matches
+                SET red_student_id = ?, blue_student_id = NULL,
+                    winner_student_id = ?, loser_student_id = NULL,
+                    winner_corner = 'Red', win_reason = 'Bye',
+                    is_bye = 1, status = 'Bye', confirmed_at = datetime('now')
+                WHERE id = ?
+                """,
+                (red_sid, red_sid, mid),
+            )
+            m_row = conn.execute(
+                "SELECT next_match_id, next_corner FROM tournament_matches WHERE id = ?",
+                (mid,),
+            ).fetchone()
+            if m_row and m_row["next_match_id"]:
+                col = "red_student_id" if m_row["next_corner"] == "Red" else "blue_student_id"
+                conn.execute(
+                    f"UPDATE tournament_matches SET {col} = ? WHERE id = ?",
+                    (red_sid, m_row["next_match_id"]),
+                )
+        else:
+            blue_sid = blue_players[blue_cursor]["student_id"]
+            blue_cursor += 1
+            conn.execute(
+                """
+                UPDATE tournament_matches
+                SET red_student_id = ?, blue_student_id = ?
+                WHERE id = ?
+                """,
+                (red_sid, blue_sid, mid),
+            )
+
+    if category_id is not None:
+        conn.execute(
+            "UPDATE tournament_categories SET status = 'Bracket Generated', champion_student_id = NULL WHERE id = ?",
+            (category_id,),
+        )
+
+    _recompute_round_statuses(conn, tid)
+    total_created = sum(len(v) for v in matches_by_round.values())
+    return total_created
+
+
+# ---------------- STUDENT PHOTO UPLOAD & PUBLIC MEDIA ----------------
+
+
+@router.post("/api/uploads/student-photo")
+def upload_student_photo(
+    payload: StudentPhotoUpload,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
+    raw_b64 = payload.content_base64.strip()
+    if raw_b64.startswith("data:"):
+        match = re.match(r"^data:image/(png|jpeg|jpg|webp);base64,(.+)$", raw_b64, re.IGNORECASE | re.DOTALL)
+        if not match:
+            raise HTTPException(status_code=400, detail="Unsupported image format. Use PNG, JPG, or WEBP.")
+        ext = match.group(1).lower().replace("jpeg", "jpg")
+        b64_data = match.group(2)
+    else:
+        ext = Path(payload.filename).suffix.lower().lstrip(".") or "png"
+        if ext == "jpeg":
+            ext = "jpg"
+        if ext not in ("png", "jpg", "webp"):
+            raise HTTPException(status_code=400, detail="Unsupported image extension. Use PNG, JPG, or WEBP.")
+        b64_data = raw_b64
+
+    try:
+        decoded = base64.b64decode(b64_data, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 image payload.")
+
+    if len(decoded) > 3 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Photo file must be under 3 MB.")
+
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    fname = f"{uuid.uuid4().hex}.{ext}"
+    out_path = MEDIA_DIR / fname
+    out_path.write_bytes(decoded)
+
+    photo_url = f"/api/public/media/students/{fname}"
+
+    if payload.student_id is not None:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "UPDATE students SET photo_url = ?, updated_by_role = ?, updated_by_id = ?, updated_by_name = ? WHERE id = ?",
+                (photo_url, actor["role"], actor["id"], _actor_label(actor), payload.student_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    return {"photo_url": photo_url}
+
+
+@router.get("/api/public/media/students/{filename}")
+def get_student_photo(filename: str):
+    if Path(filename).name != filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename.")
+    target = MEDIA_DIR / filename
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    return FileResponse(str(target))
+
+
+# ---------------- TOURNAMENT GLOBAL TYPE SETTINGS ----------------
+
+
+@router.get("/api/tournaments/settings")
+def get_tournament_settings(
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, bool]:
+    conn = get_connection()
+    try:
+        return _get_tournament_settings_map(conn)
+    finally:
+        conn.close()
+
+
+@router.put("/api/tournaments/settings")
+def update_tournament_settings(
+    payload: TournamentSettingsUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, bool]:
+    conn = get_connection()
+    try:
+        conn.executemany(
+            "INSERT OR REPLACE INTO academy_settings (key, value) VALUES (?, ?)",
+            [
+                ("weekly_tournament_enabled", "1" if payload.weekly_tournament_enabled else "0"),
+                ("monthly_tournament_enabled", "1" if payload.monthly_tournament_enabled else "0"),
+            ],
+        )
+        conn.commit()
+        return _get_tournament_settings_map(conn)
+    finally:
+        conn.close()
+
+
+# ---------------- TOURNAMENT CRUD & DETAIL ----------------
+
+
+@router.get("/api/tournaments")
+def list_tournaments(
+    tournament_type: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        query = """
+            SELECT t.*,
+                   s.name AS champion_name,
+                   s.student_code AS champion_code,
+                   s.photo_url AS champion_photo,
+                   (SELECT COUNT(*) FROM tournament_participants tp WHERE tp.tournament_id = t.id) AS participant_count,
+                   (SELECT COUNT(*) FROM tournament_matches tm WHERE tm.tournament_id = t.id AND tm.is_bye = 0) AS total_matches,
+                   (SELECT COUNT(*) FROM tournament_matches tm WHERE tm.tournament_id = t.id AND tm.is_bye = 0 AND tm.status = 'Completed') AS completed_matches
+            FROM tournaments t
+            LEFT JOIN students s ON t.champion_student_id = s.id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+        if tournament_type and tournament_type in ("Weekly", "Monthly"):
+            query += " AND t.tournament_type = ?"
+            params.append(tournament_type)
+        if status and status != "All":
+            query += " AND t.status = ?"
+            params.append(status)
+        if search and search.strip():
+            like = f"%{search.strip()}%"
+            query += " AND (t.name LIKE ? OR COALESCE(s.name, '') LIKE ?)"
+            params.extend([like, like])
+
+        query += " ORDER BY t.scheduled_date DESC, t.id DESC"
+        rows = _dict_rows(conn.execute(query, params).fetchall())
+        for r in rows:
+            r["is_enabled"] = bool(r["is_enabled"])
+            r["is_published"] = bool(r["is_published"])
+            r["use_senshu"] = bool(r["use_senshu"])
+        return {
+            "settings": _get_tournament_settings_map(conn),
+            "tournaments": rows,
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/api/tournaments", status_code=201)
+def create_tournament(
+    payload: TournamentCreate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        t_settings = _get_tournament_settings_map(conn)
+        if payload.tournament_type == "Weekly" and not t_settings["weekly_tournament_enabled"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Weekly Kumite Tournaments are currently disabled. Enable them first to create one.",
+            )
+        if payload.tournament_type == "Monthly" and not t_settings["monthly_tournament_enabled"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Monthly Kumite Tournaments are currently disabled. Enable them first to create one.",
+            )
+
+        lbl = _actor_label(actor)
+        cur = conn.execute(
+            """
+            INSERT INTO tournaments (
+                name, tournament_type, scheduled_date, pairing_mode,
+                status, is_enabled, is_published, match_duration_seconds,
+                winning_gap, max_penalties, use_senshu, notes,
+                created_by_role, created_by_id, created_by_name,
+                updated_by_role, updated_by_id, updated_by_name
+            ) VALUES (?, ?, ?, ?, 'Draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.name.strip(),
+                payload.tournament_type,
+                payload.scheduled_date,
+                payload.pairing_mode,
+                1 if payload.is_enabled else 0,
+                1 if payload.is_published else 0,
+                payload.match_duration_seconds,
+                payload.winning_gap,
+                payload.max_penalties,
+                1 if payload.use_senshu else 0,
+                payload.notes.strip(),
+                actor["role"],
+                actor["id"],
+                lbl,
+                actor["role"],
+                actor["id"],
+                lbl,
+            ),
+        )
+        conn.commit()
+        return get_tournament_detail(cur.lastrowid, actor=actor)
+    finally:
+        conn.close()
+
+
+@router.get("/api/tournaments/{tournament_id}")
+def get_tournament_detail(
+    tournament_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        t_row = conn.execute(
+            """
+            SELECT t.*, s.name AS champion_name, s.student_code AS champion_code, s.photo_url AS champion_photo
+            FROM tournaments t
+            LEFT JOIN students s ON t.champion_student_id = s.id
+            WHERE t.id = ?
+            """,
+            (tournament_id,),
+        ).fetchone()
+        if not t_row:
+            raise HTTPException(status_code=404, detail="Tournament not found.")
+        t = dict(t_row)
+        t["is_enabled"] = bool(t["is_enabled"])
+        t["is_published"] = bool(t["is_published"])
+        t["use_senshu"] = bool(t["use_senshu"])
+
+        categories = _dict_rows(
+            conn.execute(
+                """
+                SELECT tc.*, s.name AS champion_name
+                FROM tournament_categories tc
+                LEFT JOIN students s ON tc.champion_student_id = s.id
+                WHERE tc.tournament_id = ?
+                ORDER BY tc.id ASC
+                """,
+                (tournament_id,),
+            ).fetchall()
+        )
+
+        participants = _dict_rows(
+            conn.execute(
+                """
+                SELECT tp.*, s.student_code, s.name, s.age, s.gender AS student_gender,
+                       s.belt_rank AS student_belt, s.photo_url, COALESCE(tc.name, 'Open Division') AS category_name
+                FROM tournament_participants tp
+                JOIN students s ON tp.student_id = s.id
+                LEFT JOIN tournament_categories tc ON tp.category_id = tc.id
+                WHERE tp.tournament_id = ?
+                ORDER BY tp.seed_order ASC, tp.id ASC
+                """,
+                (tournament_id,),
+            ).fetchall()
+        )
+
+        rounds = _dict_rows(
+            conn.execute(
+                """
+                SELECT * FROM tournament_rounds
+                WHERE tournament_id = ?
+                ORDER BY COALESCE(category_id, 0) ASC, round_number ASC
+                """,
+                (tournament_id,),
+            ).fetchall()
+        )
+
+        matches = _dict_rows(
+            conn.execute(
+                """
+                SELECT m.*,
+                       rs.name AS red_name, rs.student_code AS red_code, rs.belt_rank AS red_belt, rs.photo_url AS red_photo,
+                       bs.name AS blue_name, bs.student_code AS blue_code, bs.belt_rank AS blue_belt, bs.photo_url AS blue_photo,
+                       ws.name AS winner_name,
+                       COALESCE(ms.red_score, 0) AS red_score,
+                       COALESCE(ms.blue_score, 0) AS blue_score,
+                       COALESCE(ms.red_yuko, 0) AS red_yuko,
+                       COALESCE(ms.red_wazaari, 0) AS red_wazaari,
+                       COALESCE(ms.red_ippon, 0) AS red_ippon,
+                       COALESCE(ms.blue_yuko, 0) AS blue_yuko,
+                       COALESCE(ms.blue_wazaari, 0) AS blue_wazaari,
+                       COALESCE(ms.blue_ippon, 0) AS blue_ippon,
+                       COALESCE(ms.red_penalties, 0) AS red_penalties,
+                       COALESCE(ms.blue_penalties, 0) AS blue_penalties,
+                       COALESCE(ms.senshu, 'None') AS senshu,
+                       COALESCE(ms.duration_seconds, ?) AS duration_seconds,
+                       COALESCE(ms.elapsed_seconds, 0) AS elapsed_seconds,
+                       COALESCE(ms.notes, '') AS score_notes
+                FROM tournament_matches m
+                LEFT JOIN students rs ON m.red_student_id = rs.id
+                LEFT JOIN students bs ON m.blue_student_id = bs.id
+                LEFT JOIN students ws ON m.winner_student_id = ws.id
+                LEFT JOIN tournament_match_scores ms ON m.id = ms.match_id
+                WHERE m.tournament_id = ?
+                ORDER BY COALESCE(m.category_id, 0) ASC, m.round_number ASC, m.match_order ASC
+                """,
+                (t["match_duration_seconds"], tournament_id),
+            ).fetchall()
+        )
+
+        results_log = _dict_rows(
+            conn.execute(
+                """
+                SELECT r.*, ws.name AS winner_name, ls.name AS loser_name,
+                       tm.bracket_slot, tr.round_name
+                FROM tournament_match_results r
+                LEFT JOIN students ws ON r.winner_student_id = ws.id
+                LEFT JOIN students ls ON r.loser_student_id = ls.id
+                LEFT JOIN tournament_matches tm ON r.match_id = tm.id
+                LEFT JOIN tournament_rounds tr ON tm.round_id = tr.id
+                WHERE r.tournament_id = ?
+                ORDER BY r.id DESC
+                """,
+                (tournament_id,),
+            ).fetchall()
+        )
+
+        return {
+            "tournament": t,
+            "categories": categories,
+            "participants": participants,
+            "rounds": rounds,
+            "matches": matches,
+            "results_log": results_log,
+        }
+    finally:
+        conn.close()
+
+
+@router.put("/api/tournaments/{tournament_id}")
+def update_tournament(
+    tournament_id: int,
+    payload: TournamentUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        existing = conn.execute(
+            "SELECT * FROM tournaments WHERE id = ?", (tournament_id,)
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Tournament not found.")
+
+        conn.execute(
+            """
+            UPDATE tournaments SET
+                name = ?, tournament_type = ?, scheduled_date = ?, pairing_mode = ?,
+                is_enabled = ?, is_published = ?, match_duration_seconds = ?,
+                winning_gap = ?, max_penalties = ?, use_senshu = ?, notes = ?,
+                updated_at = datetime('now'),
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (
+                payload.name.strip(),
+                payload.tournament_type,
+                payload.scheduled_date,
+                payload.pairing_mode,
+                1 if payload.is_enabled else 0,
+                1 if payload.is_published else 0,
+                payload.match_duration_seconds,
+                payload.winning_gap,
+                payload.max_penalties,
+                1 if payload.use_senshu else 0,
+                payload.notes.strip(),
+                actor["role"],
+                actor["id"],
+                _actor_label(actor),
+                tournament_id,
+            ),
+        )
+        recompute_leaderboard_and_history(conn)
+        conn.commit()
+        return get_tournament_detail(tournament_id, actor=actor)
+    finally:
+        conn.close()
+
+
+@router.put("/api/tournaments/{tournament_id}/publish")
+def toggle_tournament_publish(
+    tournament_id: int,
+    payload: TournamentPublishUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            """
+            UPDATE tournaments SET is_published = ?, updated_at = datetime('now'),
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (
+                1 if payload.is_published else 0,
+                actor["role"],
+                actor["id"],
+                _actor_label(actor),
+                tournament_id,
+            ),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Tournament not found.")
+        recompute_leaderboard_and_history(conn)
+        conn.commit()
+        return {"id": tournament_id, "is_published": payload.is_published}
+    finally:
+        conn.close()
+
+
+@router.delete("/api/tournaments/{tournament_id}")
+def delete_tournament(
+    tournament_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE tournament_matches SET next_match_id = NULL WHERE tournament_id = ?",
+            (tournament_id,),
+        )
+        cur = conn.execute("DELETE FROM tournaments WHERE id = ?", (tournament_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Tournament not found.")
+        recompute_leaderboard_and_history(conn)
+        conn.commit()
+        return {"message": "Tournament deleted"}
+    finally:
+        conn.close()
+
+
+# ---------------- CATEGORIES & PARTICIPANTS ----------------
+
+
+@router.post("/api/tournaments/{tournament_id}/categories", status_code=201)
+def create_tournament_category(
+    tournament_id: int,
+    payload: TournamentCategoryCreate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        t = conn.execute("SELECT id FROM tournaments WHERE id = ?", (tournament_id,)).fetchone()
+        if not t:
+            raise HTTPException(status_code=404, detail="Tournament not found.")
+        cur = conn.execute(
+            """
+            INSERT INTO tournament_categories (
+                tournament_id, name, age_group, min_age, max_age, gender, belt_group
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tournament_id,
+                payload.name.strip(),
+                payload.age_group.strip(),
+                payload.min_age,
+                payload.max_age,
+                payload.gender,
+                payload.belt_group.strip(),
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM tournament_categories WHERE id = ?", (cur.lastrowid,)
+        ).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@router.post("/api/tournaments/{tournament_id}/auto-categorize")
+def auto_categorize_participants(
+    tournament_id: int,
+    group_by: str = Query("age_gender_belt"),
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    """Automatically organize registered participants into age, gender, and belt categories."""
+    conn = get_connection()
+    try:
+        done = conn.execute(
+            "SELECT COUNT(*) AS c FROM tournament_matches WHERE tournament_id = ? AND status = 'Completed'",
+            (tournament_id,),
+        ).fetchone()["c"]
+        if done > 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot re-categorize participants after matches have started completing.",
+            )
+
+        parts = _dict_rows(
+            conn.execute(
+                """
+                SELECT tp.id, s.age, s.gender, s.belt_rank
+                FROM tournament_participants tp
+                JOIN students s ON tp.student_id = s.id
+                WHERE tp.tournament_id = ?
+                """,
+                (tournament_id,),
+            ).fetchall()
+        )
+        if not parts:
+            raise HTTPException(status_code=400, detail="Register participants first before categorizing.")
+
+        # Reset old unstarted bracket & categories
+        conn.execute(
+            "UPDATE tournament_matches SET next_match_id = NULL WHERE tournament_id = ?",
+            (tournament_id,),
+        )
+        conn.execute("DELETE FROM tournament_matches WHERE tournament_id = ?", (tournament_id,))
+        conn.execute("DELETE FROM tournament_rounds WHERE tournament_id = ?", (tournament_id,))
+        conn.execute("UPDATE tournament_participants SET category_id = NULL WHERE tournament_id = ?", (tournament_id,))
+        conn.execute("DELETE FROM tournament_categories WHERE tournament_id = ?", (tournament_id,))
+
+        cat_cache: Dict[str, int] = {}
+        for p in parts:
+            ag = _age_group_for(int(p["age"]))
+            gen = p["gender"]
+            belt = p["belt_rank"] or "White Belt"
+            if group_by == "age_only":
+                key = ag
+                cname = ag
+                c_gender = "All"
+                c_belt = "All Belts"
+            elif group_by == "age_gender":
+                key = f"{ag}|{gen}"
+                cname = f"{ag} • {gen}"
+                c_gender = gen
+                c_belt = "All Belts"
+            else:
+                key = f"{ag}|{gen}|{belt}"
+                cname = f"{ag} • {gen} • {belt}"
+                c_gender = gen
+                c_belt = belt
+
+            if key not in cat_cache:
+                cur = conn.execute(
+                    """
+                    INSERT INTO tournament_categories (
+                        tournament_id, name, age_group, gender, belt_group
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (tournament_id, cname, ag, c_gender, c_belt),
+                )
+                cat_cache[key] = cur.lastrowid
+
+            conn.execute(
+                "UPDATE tournament_participants SET category_id = ?, age_group = ?, gender = ?, belt_rank = ? WHERE id = ?",
+                (cat_cache[key], ag, gen, belt, p["id"]),
+            )
+
+        conn.commit()
+        return {"categories_created": len(cat_cache), "participants_grouped": len(parts)}
+    finally:
+        conn.close()
+
+
+@router.delete("/api/tournaments/categories/{category_id}")
+def delete_tournament_category(
+    category_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE tournament_participants SET category_id = NULL WHERE category_id = ?",
+            (category_id,),
+        )
+        cur = conn.execute("DELETE FROM tournament_categories WHERE id = ?", (category_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Category not found.")
+        conn.commit()
+        return {"message": "Category deleted"}
+    finally:
+        conn.close()
+
+
+@router.post("/api/tournaments/{tournament_id}/participants", status_code=201)
+def register_participants(
+    tournament_id: int,
+    payload: TournamentRegisterParticipants,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        t = conn.execute("SELECT * FROM tournaments WHERE id = ?", (tournament_id,)).fetchone()
+        if not t:
+            raise HTTPException(status_code=404, detail="Tournament not found.")
+
+        if payload.select_all_eligible:
+            q = "SELECT * FROM students WHERE status = 'Active'"
+            params: List[Any] = []
+            if payload.min_age is not None:
+                q += " AND age >= ?"
+                params.append(payload.min_age)
+            if payload.max_age is not None:
+                q += " AND age <= ?"
+                params.append(payload.max_age)
+            if payload.gender and payload.gender != "All":
+                q += " AND gender = ?"
+                params.append(payload.gender)
+            if payload.belt_rank and payload.belt_rank != "All Belts":
+                q += " AND belt_rank = ?"
+                params.append(payload.belt_rank)
+            eligible = _dict_rows(conn.execute(q, params).fetchall())
+        else:
+            if not payload.student_ids:
+                raise HTTPException(status_code=400, detail="Select at least one registered student.")
+            placeholders = ",".join("?" for _ in payload.student_ids)
+            eligible = _dict_rows(
+                conn.execute(
+                    f"SELECT * FROM students WHERE id IN ({placeholders}) AND status = 'Active'",
+                    list(payload.student_ids),
+                ).fetchall()
+            )
+
+        if not eligible:
+            raise HTTPException(status_code=400, detail="No eligible active students matched your selection.")
+
+        existing_sids = {
+            r["student_id"]
+            for r in conn.execute(
+                "SELECT student_id FROM tournament_participants WHERE tournament_id = ?",
+                (tournament_id,),
+            ).fetchall()
+        }
+        max_seed_row = conn.execute(
+            "SELECT COALESCE(MAX(seed_order), 0) AS m FROM tournament_participants WHERE tournament_id = ?",
+            (tournament_id,),
+        ).fetchone()
+        next_seed = int(max_seed_row["m"] or 0) + 1
+
+        lbl = _actor_label(actor)
+        added = 0
+        duplicates = []
+        for s in eligible:
+            if s["id"] in existing_sids:
+                duplicates.append(s["name"])
+                continue
+            conn.execute(
+                """
+                INSERT INTO tournament_participants (
+                    tournament_id, category_id, student_id, seed_order, status,
+                    age_group, gender, belt_rank,
+                    created_by_role, created_by_id, created_by_name,
+                    updated_by_role, updated_by_id, updated_by_name
+                ) VALUES (?, ?, ?, ?, 'Active', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tournament_id,
+                    payload.category_id,
+                    s["id"],
+                    next_seed,
+                    _age_group_for(int(s["age"])),
+                    s["gender"],
+                    s["belt_rank"],
+                    actor["role"],
+                    actor["id"],
+                    lbl,
+                    actor["role"],
+                    actor["id"],
+                    lbl,
+                ),
+            )
+            existing_sids.add(s["id"])
+            next_seed += 1
+            added += 1
+
+        if added == 0 and duplicates and not payload.select_all_eligible:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Duplicate registration prevented: {', '.join(duplicates)} already registered.",
+            )
+
+        conn.commit()
+        return {
+            "added": added,
+            "skipped_duplicates": duplicates,
+        }
+    finally:
+        conn.close()
+
+
+@router.delete("/api/tournaments/{tournament_id}/participants/{participant_id}")
+def remove_participant(
+    tournament_id: int,
+    participant_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        p = conn.execute(
+            "SELECT * FROM tournament_participants WHERE id = ? AND tournament_id = ?",
+            (participant_id, tournament_id),
+        ).fetchone()
+        if not p:
+            raise HTTPException(status_code=404, detail="Participant not found.")
+
+        in_played_match = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM tournament_matches
+            WHERE tournament_id = ? AND status = 'Completed'
+              AND (red_student_id = ? OR blue_student_id = ?)
+            """,
+            (tournament_id, p["student_id"], p["student_id"]),
+        ).fetchone()["c"]
+        if in_played_match > 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot remove a participant who has already completed a match.",
+            )
+
+        conn.execute("DELETE FROM tournament_participants WHERE id = ?", (participant_id,))
+        conn.commit()
+        return {"message": "Participant removed"}
+    finally:
+        conn.close()
+
+
+# ---------------- KNOCKOUT BRACKET GENERATION & MANUAL PAIRINGS ----------------
+
+
+@router.post("/api/tournaments/{tournament_id}/generate-bracket")
+def generate_knockout_bracket(
+    tournament_id: int,
+    payload: TournamentGenerateBracket,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        t_row = conn.execute(
+            "SELECT * FROM tournaments WHERE id = ?", (tournament_id,)
+        ).fetchone()
+        if not t_row:
+            raise HTTPException(status_code=404, detail="Tournament not found.")
+        t = dict(t_row)
+
+        if not bool(t["is_enabled"]):
+            raise HTTPException(
+                status_code=400,
+                detail="This tournament is disabled. Enable it before generating brackets.",
+            )
+
+        conn.execute(
+            "UPDATE tournaments SET pairing_mode = ? WHERE id = ?",
+            (payload.pairing_mode, tournament_id),
+        )
+
+        total_matches = 0
+        if payload.category_id is not None:
+            parts = _dict_rows(
+                conn.execute(
+                    "SELECT * FROM tournament_participants WHERE tournament_id = ? AND category_id = ?",
+                    (tournament_id, payload.category_id),
+                ).fetchall()
+            )
+            total_matches = _generate_bracket_for_group(
+                conn,
+                t,
+                parts,
+                payload.category_id,
+                payload.pairing_mode,
+                payload.ordered_student_ids,
+                actor,
+            )
+        else:
+            cats = _dict_rows(
+                conn.execute(
+                    "SELECT * FROM tournament_categories WHERE tournament_id = ?",
+                    (tournament_id,),
+                ).fetchall()
+            )
+            uncat_parts = _dict_rows(
+                conn.execute(
+                    "SELECT * FROM tournament_participants WHERE tournament_id = ? AND category_id IS NULL",
+                    (tournament_id,),
+                ).fetchall()
+            )
+
+            if cats and not uncat_parts:
+                # Generate per category with >= 2 participants
+                generated_any = False
+                for c in cats:
+                    c_parts = _dict_rows(
+                        conn.execute(
+                            "SELECT * FROM tournament_participants WHERE tournament_id = ? AND category_id = ?",
+                            (tournament_id, c["id"]),
+                        ).fetchall()
+                    )
+                    if len(c_parts) >= 2:
+                        total_matches += _generate_bracket_for_group(
+                            conn,
+                            t,
+                            c_parts,
+                            c["id"],
+                            payload.pairing_mode,
+                            None,
+                            actor,
+                        )
+                        generated_any = True
+                if not generated_any:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Need at least 2 participants in a category to generate a knockout bracket.",
+                    )
+            else:
+                all_parts = _dict_rows(
+                    conn.execute(
+                        "SELECT * FROM tournament_participants WHERE tournament_id = ?",
+                        (tournament_id,),
+                    ).fetchall()
+                )
+                total_matches = _generate_bracket_for_group(
+                    conn,
+                    t,
+                    all_parts,
+                    None,
+                    payload.pairing_mode,
+                    payload.ordered_student_ids,
+                    actor,
+                )
+
+        conn.execute(
+            """
+            UPDATE tournaments SET status = 'Active', champion_student_id = NULL,
+                updated_at = datetime('now'),
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (actor["role"], actor["id"], _actor_label(actor), tournament_id),
+        )
+        conn.commit()
+        return {"matches_generated": total_matches}
+    finally:
+        conn.close()
+
+
+@router.put("/api/tournaments/{tournament_id}/pairings")
+def update_manual_pairings(
+    tournament_id: int,
+    payload: TournamentPairingsUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
+    """Allow Admin to manually arrange Round 1 match pairings before Round 1 matches complete."""
+    conn = get_connection()
+    try:
+        completed_any = conn.execute(
+            "SELECT COUNT(*) AS c FROM tournament_matches WHERE tournament_id = ? AND status = 'Completed'",
+            (tournament_id,),
+        ).fetchone()["c"]
+        if completed_any > 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Manual pairing arrangement is locked once matches have been completed.",
+            )
+
+        # Validate no duplicate student across Round 1 submitted pairings
+        seen_students = set()
+        for item in payload.pairings:
+            if item.red_student_id and item.blue_student_id and item.red_student_id == item.blue_student_id:
+                raise HTTPException(status_code=400, detail="A student cannot face themselves in a match.")
+            for sid in (item.red_student_id, item.blue_student_id):
+                if sid is not None:
+                    if sid in seen_students:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Each participant can appear in only one Round 1 pairing.",
+                        )
+                    seen_students.add(sid)
+
+        # Clear Round 2+ auto-advanced slots first before applying updated Round 1 pairings
+        conn.execute(
+            """
+            UPDATE tournament_matches
+            SET red_student_id = NULL, blue_student_id = NULL,
+                winner_student_id = NULL, winner_corner = 'None'
+            WHERE tournament_id = ? AND round_number > 1
+            """,
+            (tournament_id,),
+        )
+
+        for item in payload.pairings:
+            m = conn.execute(
+                "SELECT * FROM tournament_matches WHERE id = ? AND tournament_id = ? AND round_number = 1",
+                (item.match_id, tournament_id),
+            ).fetchone()
+            if not m:
+                raise HTTPException(status_code=404, detail=f"Round 1 match #{item.match_id} not found.")
+
+            red_sid = item.red_student_id
+            blue_sid = item.blue_student_id
+            # If only Blue is populated, shift to Red for clean Bye representation
+            if red_sid is None and blue_sid is not None:
+                red_sid, blue_sid = blue_sid, None
+
+            if red_sid is not None and blue_sid is None:
+                # Automatic Bye
+                conn.execute(
+                    """
+                    UPDATE tournament_matches
+                    SET red_student_id = ?, blue_student_id = NULL,
+                        winner_student_id = ?, loser_student_id = NULL,
+                        winner_corner = 'Red', win_reason = 'Bye',
+                        is_bye = 1, status = 'Bye', confirmed_at = datetime('now')
+                    WHERE id = ?
+                    """,
+                    (red_sid, red_sid, item.match_id),
+                )
+                if m["next_match_id"]:
+                    col = "red_student_id" if m["next_corner"] == "Red" else "blue_student_id"
+                    conn.execute(
+                        f"UPDATE tournament_matches SET {col} = ? WHERE id = ?",
+                        (red_sid, m["next_match_id"]),
+                    )
+            else:
+                conn.execute(
+                    """
+                    UPDATE tournament_matches
+                    SET red_student_id = ?, blue_student_id = ?,
+                        winner_student_id = NULL, loser_student_id = NULL,
+                        winner_corner = 'None', win_reason = '',
+                        is_bye = 0, status = 'Scheduled', confirmed_at = ''
+                    WHERE id = ?
+                    """,
+                    (red_sid, blue_sid, item.match_id),
+                )
+
+        conn.execute(
+            "UPDATE tournaments SET pairing_mode = 'manual', updated_at = datetime('now') WHERE id = ?",
+            (tournament_id,),
+        )
+        _recompute_round_statuses(conn, tournament_id)
+        conn.commit()
+        return {"message": "Manual pairings updated"}
+    finally:
+        conn.close()
+
+
+# ---------------- MATCH SCORING, CONFIRMATION & CORRECTION ----------------
+
+
+def _upsert_match_scores(
+    conn: sqlite3.Connection, match_id: int, payload: TournamentMatchScoreUpdate
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO tournament_match_scores (
+            match_id, red_score, blue_score, red_yuko, red_wazaari, red_ippon,
+            blue_yuko, blue_wazaari, blue_ippon, red_penalties, blue_penalties,
+            senshu, duration_seconds, elapsed_seconds, notes, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        ON CONFLICT(match_id) DO UPDATE SET
+            red_score = excluded.red_score,
+            blue_score = excluded.blue_score,
+            red_yuko = excluded.red_yuko,
+            red_wazaari = excluded.red_wazaari,
+            red_ippon = excluded.red_ippon,
+            blue_yuko = excluded.blue_yuko,
+            blue_wazaari = excluded.blue_wazaari,
+            blue_ippon = excluded.blue_ippon,
+            red_penalties = excluded.red_penalties,
+            blue_penalties = excluded.blue_penalties,
+            senshu = excluded.senshu,
+            duration_seconds = excluded.duration_seconds,
+            elapsed_seconds = excluded.elapsed_seconds,
+            notes = excluded.notes,
+            updated_at = datetime('now')
+        """,
+        (
+            match_id,
+            payload.red_score,
+            payload.blue_score,
+            payload.red_yuko,
+            payload.red_wazaari,
+            payload.red_ippon,
+            payload.blue_yuko,
+            payload.blue_wazaari,
+            payload.blue_ippon,
+            payload.red_penalties,
+            payload.blue_penalties,
+            payload.senshu,
+            payload.duration_seconds,
+            payload.elapsed_seconds,
+            payload.notes.strip(),
+        ),
+    )
+
+
+def _sync_tournament_completion(conn: sqlite3.Connection, tournament_id: int) -> None:
+    """Check category & tournament completion and set champion when finals finish."""
+    cats = conn.execute(
+        "SELECT id FROM tournament_categories WHERE tournament_id = ?",
+        (tournament_id,),
+    ).fetchall()
+
+    if cats:
+        all_cats_done = True
+        last_champ_id = None
+        for c in cats:
+            fin = conn.execute(
+                """
+                SELECT winner_student_id, status FROM tournament_matches
+                WHERE tournament_id = ? AND category_id = ? AND next_match_id IS NULL
+                LIMIT 1
+                """,
+                (tournament_id, c["id"]),
+            ).fetchone()
+            if fin and fin["status"] == "Completed" and fin["winner_student_id"]:
+                conn.execute(
+                    "UPDATE tournament_categories SET status = 'Completed', champion_student_id = ? WHERE id = ?",
+                    (fin["winner_student_id"], c["id"]),
+                )
+                last_champ_id = fin["winner_student_id"]
+            else:
+                all_cats_done = False
+
+        if all_cats_done and last_champ_id:
+            conn.execute(
+                "UPDATE tournaments SET status = 'Completed', champion_student_id = ?, updated_at = datetime('now') WHERE id = ?",
+                (last_champ_id, tournament_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE tournaments SET status = 'Active', updated_at = datetime('now') WHERE id = ?",
+                (tournament_id,),
+            )
+    else:
+        fin = conn.execute(
+            """
+            SELECT winner_student_id, status FROM tournament_matches
+            WHERE tournament_id = ? AND category_id IS NULL AND next_match_id IS NULL
+            LIMIT 1
+            """,
+            (tournament_id,),
+        ).fetchone()
+        if fin and fin["status"] == "Completed" and fin["winner_student_id"]:
+            conn.execute(
+                "UPDATE tournaments SET status = 'Completed', champion_student_id = ?, updated_at = datetime('now') WHERE id = ?",
+                (fin["winner_student_id"], tournament_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE tournaments SET status = 'Active', champion_student_id = NULL, updated_at = datetime('now') WHERE id = ?",
+                (tournament_id,),
+            )
+
+
+@router.put("/api/tournaments/matches/{match_id}/score")
+def save_live_match_score(
+    match_id: int,
+    payload: TournamentMatchScoreUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, str]:
+    conn = get_connection()
+    try:
+        m = conn.execute("SELECT * FROM tournament_matches WHERE id = ?", (match_id,)).fetchone()
+        if not m:
+            raise HTTPException(status_code=404, detail="Match not found.")
+        if m["status"] == "Bye":
+            raise HTTPException(status_code=400, detail="Cannot score a Bye slot.")
+        _upsert_match_scores(conn, match_id, payload)
+        if m["status"] == "Scheduled":
+            conn.execute(
+                "UPDATE tournament_matches SET status = 'Live' WHERE id = ?",
+                (match_id,),
+            )
+            _recompute_round_statuses(conn, m["tournament_id"])
+        conn.commit()
+        return {"message": "Live match score saved"}
+    finally:
+        conn.close()
+
+
+@router.post("/api/tournaments/matches/{match_id}/confirm")
+def confirm_tournament_match(
+    match_id: int,
+    payload: TournamentMatchConfirm,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        m = conn.execute("SELECT * FROM tournament_matches WHERE id = ?", (match_id,)).fetchone()
+        if not m:
+            raise HTTPException(status_code=404, detail="Match not found.")
+        if m["is_bye"] or m["status"] == "Bye":
+            raise HTTPException(status_code=400, detail="Bye match is already auto-advanced.")
+        if m["status"] == "Completed":
+            raise HTTPException(
+                status_code=400,
+                detail="Match is already confirmed. Use Result Correction if an adjustment is needed.",
+            )
+        if not m["red_student_id"] or not m["blue_student_id"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Both Red and Blue competitors must be assigned before confirming this match.",
+            )
+
+        winner_sid = m["red_student_id"] if payload.winner_corner == "Red" else m["blue_student_id"]
+        loser_sid = m["blue_student_id"] if payload.winner_corner == "Red" else m["red_student_id"]
+
+        # Prevent eliminated players from advancing
+        winner_part = conn.execute(
+            "SELECT status FROM tournament_participants WHERE tournament_id = ? AND student_id = ?",
+            (m["tournament_id"], winner_sid),
+        ).fetchone()
+        if winner_part and winner_part["status"] == "Eliminated":
+            raise HTTPException(
+                status_code=400,
+                detail="Eliminated players cannot advance in a single-elimination bracket.",
+            )
+
+        _upsert_match_scores(conn, match_id, payload)
+
+        lbl = _actor_label(actor)
+        conn.execute(
+            """
+            UPDATE tournament_matches
+            SET winner_student_id = ?, loser_student_id = ?, winner_corner = ?,
+                win_reason = ?, status = 'Completed', confirmed_at = datetime('now'),
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (
+                winner_sid,
+                loser_sid,
+                payload.winner_corner,
+                payload.win_reason.strip(),
+                actor["role"],
+                actor["id"],
+                lbl,
+                match_id,
+            ),
+        )
+
+        # Eliminate loser
+        conn.execute(
+            "UPDATE tournament_participants SET status = 'Eliminated' WHERE tournament_id = ? AND student_id = ?",
+            (m["tournament_id"], loser_sid),
+        )
+
+        # Advance winner to next match or crown Champion
+        if m["next_match_id"]:
+            col = "red_student_id" if m["next_corner"] == "Red" else "blue_student_id"
+            conn.execute(
+                f"UPDATE tournament_matches SET {col} = ? WHERE id = ?",
+                (winner_sid, m["next_match_id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE tournament_participants SET status = 'Champion' WHERE tournament_id = ? AND student_id = ?",
+                (m["tournament_id"], winner_sid),
+            )
+
+        conn.execute(
+            """
+            INSERT INTO tournament_match_results (
+                match_id, tournament_id, winner_student_id, loser_student_id,
+                winner_corner, red_score, blue_score, win_reason, is_correction,
+                confirmed_by_role, confirmed_by_id, confirmed_by_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            """,
+            (
+                match_id,
+                m["tournament_id"],
+                winner_sid,
+                loser_sid,
+                payload.winner_corner,
+                payload.red_score,
+                payload.blue_score,
+                payload.win_reason.strip(),
+                actor["role"],
+                actor["id"],
+                lbl,
+            ),
+        )
+
+        _recompute_round_statuses(conn, m["tournament_id"])
+        _sync_tournament_completion(conn, m["tournament_id"])
+        recompute_leaderboard_and_history(conn)
+        conn.commit()
+        return {"message": "Match confirmed and bracket updated", "winner_student_id": winner_sid}
+    finally:
+        conn.close()
+
+
+@router.post("/api/tournaments/matches/{match_id}/correct")
+def correct_tournament_match(
+    match_id: int,
+    payload: TournamentMatchCorrect,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    """Correct a confirmed match result with audit log & automatic bracket update."""
+    conn = get_connection()
+    try:
+        m = conn.execute("SELECT * FROM tournament_matches WHERE id = ?", (match_id,)).fetchone()
+        if not m:
+            raise HTTPException(status_code=404, detail="Match not found.")
+        if m["status"] != "Completed" or m["is_bye"]:
+            raise HTTPException(status_code=400, detail="Only completed non-bye matches can be corrected.")
+        if not m["red_student_id"] or not m["blue_student_id"]:
+            raise HTTPException(status_code=400, detail="Match competitors missing.")
+
+        old_scores = conn.execute(
+            "SELECT red_score, blue_score FROM tournament_match_scores WHERE match_id = ?",
+            (match_id,),
+        ).fetchone()
+        prev_summary = (
+            f"Winner: {m['winner_corner']} | Score: "
+            f"{old_scores['red_score'] if old_scores else 0}-{old_scores['blue_score'] if old_scores else 0} | "
+            f"Reason: {m['win_reason']}"
+        )
+
+        new_winner_sid = m["red_student_id"] if payload.winner_corner == "Red" else m["blue_student_id"]
+        new_loser_sid = m["blue_student_id"] if payload.winner_corner == "Red" else m["red_student_id"]
+        winner_changed = new_winner_sid != m["winner_student_id"]
+
+        if winner_changed and m["next_match_id"]:
+            nxt = conn.execute(
+                "SELECT status FROM tournament_matches WHERE id = ?",
+                (m["next_match_id"],),
+            ).fetchone()
+            if nxt and nxt["status"] == "Completed":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot change the winner because the next-round match is already completed.",
+                )
+
+        _upsert_match_scores(conn, match_id, payload)
+        lbl = _actor_label(actor)
+
+        conn.execute(
+            """
+            UPDATE tournament_matches
+            SET winner_student_id = ?, loser_student_id = ?, winner_corner = ?,
+                win_reason = ?, confirmed_at = datetime('now'),
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (
+                new_winner_sid,
+                new_loser_sid,
+                payload.winner_corner,
+                payload.win_reason.strip(),
+                actor["role"],
+                actor["id"],
+                lbl,
+                match_id,
+            ),
+        )
+
+        if winner_changed:
+            conn.execute(
+                "UPDATE tournament_participants SET status = 'Eliminated' WHERE tournament_id = ? AND student_id = ?",
+                (m["tournament_id"], new_loser_sid),
+            )
+            conn.execute(
+                "UPDATE tournament_participants SET status = ? WHERE tournament_id = ? AND student_id = ?",
+                ("Active" if m["next_match_id"] else "Champion", m["tournament_id"], new_winner_sid),
+            )
+            if m["next_match_id"]:
+                col = "red_student_id" if m["next_corner"] == "Red" else "blue_student_id"
+                conn.execute(
+                    f"UPDATE tournament_matches SET {col} = ? WHERE id = ?",
+                    (new_winner_sid, m["next_match_id"]),
+                )
+
+        conn.execute(
+            """
+            INSERT INTO tournament_match_results (
+                match_id, tournament_id, winner_student_id, loser_student_id,
+                winner_corner, red_score, blue_score, win_reason, is_correction,
+                correction_reason, previous_summary,
+                confirmed_by_role, confirmed_by_id, confirmed_by_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+            """,
+            (
+                match_id,
+                m["tournament_id"],
+                new_winner_sid,
+                new_loser_sid,
+                payload.winner_corner,
+                payload.red_score,
+                payload.blue_score,
+                payload.win_reason.strip(),
+                payload.correction_reason.strip(),
+                prev_summary,
+                actor["role"],
+                actor["id"],
+                lbl,
+            ),
+        )
+
+        _recompute_round_statuses(conn, m["tournament_id"])
+        _sync_tournament_completion(conn, m["tournament_id"])
+        recompute_leaderboard_and_history(conn)
+        conn.commit()
+        return {"message": "Match result corrected and audit history recorded"}
+    finally:
+        conn.close()
+
+
+# ---------------- ADMIN & PUBLIC LEADERBOARD ----------------
+
+
+def _fetch_leaderboard_rows(
+    conn: sqlite3.Connection,
+    tournament_type: str = "Overall",
+    limit: Optional[int] = None,
+    age_group: Optional[str] = None,
+    gender: Optional[str] = None,
+    belt_rank: Optional[str] = None,
+    search: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    query = """
+        SELECT lb.*, s.student_code, s.name, s.age, s.gender, s.belt_rank, s.photo_url
+        FROM tournament_leaderboard lb
+        JOIN students s ON lb.student_id = s.id
+        WHERE lb.tournament_type = ?
+    """
+    params: List[Any] = [tournament_type]
+    if gender and gender != "All":
+        query += " AND s.gender = ?"
+        params.append(gender)
+    if belt_rank and belt_rank != "All":
+        query += " AND s.belt_rank = ?"
+        params.append(belt_rank)
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        query += " AND (s.name LIKE ? OR s.student_code LIKE ?)"
+        params.extend([like, like])
+
+    query += " ORDER BY lb.current_rank ASC"
+    rows = _dict_rows(conn.execute(query, params).fetchall())
+    for r in rows:
+        r["age_group"] = _age_group_for(int(r["age"]))
+        played = int(r["matches_played"] or 0)
+        r["win_rate"] = round((int(r["matches_won"]) / played) * 100, 1) if played > 0 else 0.0
+
+    if age_group and age_group != "All":
+        rows = [r for r in rows if r["age_group"] == age_group]
+
+    if limit is not None:
+        rows = rows[:limit]
+    return rows
+
+
+@router.get("/api/leaderboard/admin")
+def get_admin_leaderboard(
+    tournament_type: str = Query("Overall"),
+    age_group: Optional[str] = Query(None),
+    gender: Optional[str] = Query(None),
+    belt_rank: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        rankings = _fetch_leaderboard_rows(
+            conn,
+            tournament_type=tournament_type if tournament_type in ("Overall", "Weekly", "Monthly") else "Overall",
+            age_group=age_group,
+            gender=gender,
+            belt_rank=belt_rank,
+            search=search,
+        )
+        tournaments = _dict_rows(
+            conn.execute(
+                """
+                SELECT t.id, t.name, t.tournament_type, t.scheduled_date, t.status, t.is_published,
+                       s.name AS champion_name
+                FROM tournaments t
+                LEFT JOIN students s ON t.champion_student_id = s.id
+                ORDER BY t.scheduled_date DESC, t.id DESC
+                """
+            ).fetchall()
+        )
+        for t in tournaments:
+            t["is_published"] = bool(t["is_published"])
+
+        match_history = _dict_rows(
+            conn.execute(
+                """
+                SELECT m.id, m.tournament_id, t.name AS tournament_name, t.tournament_type,
+                       t.scheduled_date, t.is_published, tr.round_name, m.bracket_slot,
+                       m.red_student_id, rs.name AS red_name, rs.photo_url AS red_photo,
+                       m.blue_student_id, bs.name AS blue_name, bs.photo_url AS blue_photo,
+                       m.winner_student_id, m.winner_corner, ws.name AS winner_name,
+                       m.win_reason, m.confirmed_at,
+                       COALESCE(ms.red_score, 0) AS red_score,
+                       COALESCE(ms.blue_score, 0) AS blue_score,
+                       COALESCE(ms.red_yuko, 0) AS red_yuko,
+                       COALESCE(ms.red_wazaari, 0) AS red_wazaari,
+                       COALESCE(ms.red_ippon, 0) AS red_ippon,
+                       COALESCE(ms.blue_yuko, 0) AS blue_yuko,
+                       COALESCE(ms.blue_wazaari, 0) AS blue_wazaari,
+                       COALESCE(ms.blue_ippon, 0) AS blue_ippon,
+                       COALESCE(ms.red_penalties, 0) AS red_penalties,
+                       COALESCE(ms.blue_penalties, 0) AS blue_penalties,
+                       COALESCE(ms.senshu, 'None') AS senshu,
+                       COALESCE(ms.duration_seconds, 120) AS duration_seconds,
+                       COALESCE(ms.elapsed_seconds, 0) AS elapsed_seconds
+                FROM tournament_matches m
+                JOIN tournaments t ON m.tournament_id = t.id
+                JOIN tournament_rounds tr ON m.round_id = tr.id
+                LEFT JOIN students rs ON m.red_student_id = rs.id
+                LEFT JOIN students bs ON m.blue_student_id = bs.id
+                LEFT JOIN students ws ON m.winner_student_id = ws.id
+                LEFT JOIN tournament_match_scores ms ON m.id = ms.match_id
+                WHERE m.status = 'Completed' AND m.is_bye = 0
+                ORDER BY m.confirmed_at DESC, m.id DESC
+                LIMIT 100
+                """
+            ).fetchall()
+        )
+
+        audit_logs = _dict_rows(
+            conn.execute(
+                """
+                SELECT r.*, t.name AS tournament_name, t.tournament_type,
+                       tm.bracket_slot, ws.name AS winner_name
+                FROM tournament_match_results r
+                JOIN tournaments t ON r.tournament_id = t.id
+                LEFT JOIN tournament_matches tm ON r.match_id = tm.id
+                LEFT JOIN students ws ON r.winner_student_id = ws.id
+                WHERE r.is_correction = 1
+                ORDER BY r.id DESC
+                LIMIT 100
+                """
+            ).fetchall()
+        )
+
+        return {
+            "rankings": rankings,
+            "tournaments": tournaments,
+            "match_history": match_history,
+            "audit_logs": audit_logs,
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/api/public/leaderboard")
+def get_public_leaderboard() -> Dict[str, Any]:
+    """Publicly visible homepage leaderboard (only published tournaments, zero private PII)."""
+    conn = get_connection()
+    try:
+        top_overall = _fetch_leaderboard_rows(conn, "Overall", limit=10)
+        top_weekly = _fetch_leaderboard_rows(conn, "Weekly", limit=10)
+        top_monthly = _fetch_leaderboard_rows(conn, "Monthly", limit=10)
+
+        # Strip sensitive fields before returning publicly
+        def sanitize(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            return [
+                {
+                    "student_id": r["student_id"],
+                    "student_code": r["student_code"],
+                    "name": r["name"],
+                    "belt_rank": r["belt_rank"],
+                    "photo_url": r["photo_url"],
+                    "current_rank": r["current_rank"],
+                    "tournaments_played": r["tournaments_played"],
+                    "championships_won": r["championships_won"],
+                    "matches_played": r["matches_played"],
+                    "matches_won": r["matches_won"],
+                    "matches_lost": r["matches_lost"],
+                    "ranking_points": r["ranking_points"],
+                    "win_rate": r["win_rate"],
+                }
+                for r in items
+            ]
+
+        weekly_champions = _dict_rows(
+            conn.execute(
+                """
+                SELECT th.tournament_id, th.tournament_name, th.scheduled_date,
+                       th.participant_count, th.champion_student_id, th.champion_name,
+                       th.runner_up_name, COALESCE(s.photo_url, '') AS champion_photo,
+                       COALESCE(s.belt_rank, '') AS champion_belt
+                FROM tournament_history th
+                LEFT JOIN students s ON th.champion_student_id = s.id
+                WHERE th.is_published = 1 AND th.tournament_type = 'Weekly'
+                ORDER BY th.scheduled_date DESC, th.id DESC
+                LIMIT 8
+                """
+            ).fetchall()
+        )
+
+        monthly_champions = _dict_rows(
+            conn.execute(
+                """
+                SELECT th.tournament_id, th.tournament_name, th.scheduled_date,
+                       th.participant_count, th.champion_student_id, th.champion_name,
+                       th.runner_up_name, COALESCE(s.photo_url, '') AS champion_photo,
+                       COALESCE(s.belt_rank, '') AS champion_belt
+                FROM tournament_history th
+                LEFT JOIN students s ON th.champion_student_id = s.id
+                WHERE th.is_published = 1 AND th.tournament_type = 'Monthly'
+                ORDER BY th.scheduled_date DESC, th.id DESC
+                LIMIT 8
+                """
+            ).fetchall()
+        )
+
+        history = _dict_rows(
+            conn.execute(
+                """
+                SELECT th.id, th.tournament_id, th.tournament_name, th.tournament_type,
+                       th.scheduled_date, th.participant_count, th.matches_completed,
+                       th.champion_name, th.runner_up_name,
+                       COALESCE(s.photo_url, '') AS champion_photo
+                FROM tournament_history th
+                LEFT JOIN students s ON th.champion_student_id = s.id
+                WHERE th.is_published = 1
+                ORDER BY th.scheduled_date DESC, th.id DESC
+                LIMIT 20
+                """
+            ).fetchall()
+        )
+
+        return {
+            "top_overall": sanitize(top_overall),
+            "top_weekly": sanitize(top_weekly),
+            "top_monthly": sanitize(top_monthly),
+            "weekly_champions": weekly_champions,
+            "monthly_champions": monthly_champions,
+            "history": history,
+        }
+    finally:
+        conn.close()

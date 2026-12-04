@@ -72,6 +72,7 @@ function buildQuery(params = {}) {
 export const api = {
   // Public Homepage & Auth
   getPublicHome: () => request("/public/home", { skipAuthRedirect: true }),
+  getPublicLeaderboard: () => request("/public/leaderboard", { skipAuthRedirect: true }),
   getAuthStatus: () => request("/auth/status", { skipAuthRedirect: true }),
   masterSetup: (data) =>
     request("/auth/master-setup", {
@@ -217,4 +218,77 @@ export const api = {
 
   getScorecardReports: (params) =>
     request(`/scorecard/reports${buildQuery(params)}`),
+
+  // Student Photo Upload
+  uploadStudentPhoto: (data) =>
+    request("/uploads/student-photo", { method: "POST", body: JSON.stringify(data) }),
+
+  // Kumite Tournaments & Knockout Brackets
+  getTournamentSettings: () => request("/tournaments/settings"),
+  updateTournamentSettings: (data) =>
+    request("/tournaments/settings", { method: "PUT", body: JSON.stringify(data) }),
+  getTournaments: (params) => request(`/tournaments${buildQuery(params)}`),
+  getTournamentDetail: (id) => request(`/tournaments/${id}`),
+  createTournament: (data) =>
+    request("/tournaments", { method: "POST", body: JSON.stringify(data) }),
+  updateTournament: (id, data) =>
+    request(`/tournaments/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  publishTournament: (id, is_published) =>
+    request(`/tournaments/${id}/publish`, {
+      method: "PUT",
+      body: JSON.stringify({ is_published }),
+    }),
+  deleteTournament: (id) => request(`/tournaments/${id}`, { method: "DELETE" }),
+
+  createTournamentCategory: (id, data) =>
+    request(`/tournaments/${id}/categories`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  autoCategorizeTournament: (id, group_by = "age_gender_belt") =>
+    request(`/tournaments/${id}/auto-categorize${buildQuery({ group_by })}`, {
+      method: "POST",
+    }),
+  deleteTournamentCategory: (catId) =>
+    request(`/tournaments/categories/${catId}`, { method: "DELETE" }),
+
+  registerTournamentParticipants: (id, data) =>
+    request(`/tournaments/${id}/participants`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  removeTournamentParticipant: (id, participantId) =>
+    request(`/tournaments/${id}/participants/${participantId}`, {
+      method: "DELETE",
+    }),
+
+  generateTournamentBracket: (id, data) =>
+    request(`/tournaments/${id}/generate-bracket`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  updateTournamentPairings: (id, data) =>
+    request(`/tournaments/${id}/pairings`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+
+  saveTournamentMatchScore: (matchId, data) =>
+    request(`/tournaments/matches/${matchId}/score`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  confirmTournamentMatch: (matchId, data) =>
+    request(`/tournaments/matches/${matchId}/confirm`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  correctTournamentMatch: (matchId, data) =>
+    request(`/tournaments/matches/${matchId}/correct`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  getAdminLeaderboard: (params) =>
+    request(`/leaderboard/admin${buildQuery(params)}`),
 };

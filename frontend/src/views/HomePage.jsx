@@ -17,14 +17,19 @@ import {
   ScrollText,
   ArrowRight,
   Layers,
+  Trophy,
+  Medal,
+  Crown,
 } from "lucide-react";
 import { api } from "../api";
-import { formatTime12h, WEEKDAYS } from "../utils/format";
+import StudentAvatar from "../components/StudentAvatar";
+import { formatDateNice, formatTime12h, WEEKDAYS } from "../utils/format";
 
 const NAV_LINKS = [
   { label: "Home", href: "#home" },
   { label: "About Academy", href: "#about" },
   { label: "Training Programs", href: "#programs" },
+  { label: "Leaderboard", href: "#leaderboard" },
   { label: "Timetable", href: "#timetable" },
   { label: "Class Rules", href: "#rules" },
   { label: "Contact", href: "#contact" },
@@ -87,14 +92,27 @@ export default function HomePage({ onNavigateLogin }) {
   const [loginDropdownOpen, setLoginDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedDay, setSelectedDay] = useState("All");
+  const [leaderboard, setLeaderboard] = useState({
+    top_overall: [],
+    top_weekly: [],
+    top_monthly: [],
+    weekly_champions: [],
+    monthly_champions: [],
+    history: [],
+  });
+  const [rankTab, setRankTab] = useState("overall"); // overall | weekly | monthly
   const dropdownRef = useRef(null);
 
   useEffect(() => {
     let active = true;
-    api
-      .getPublicHome()
-      .then((res) => {
-        if (active && res) setHomeData(res);
+    Promise.all([
+      api.getPublicHome(),
+      api.getPublicLeaderboard().catch(() => null),
+    ])
+      .then(([res, lb]) => {
+        if (!active) return;
+        if (res) setHomeData(res);
+        if (lb) setLeaderboard(lb);
       })
       .catch(() => {})
       .finally(() => {
@@ -484,6 +502,309 @@ export default function HomePage({ onNavigateLogin }) {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      </section>
+
+      {/* PUBLIC KUMITE LEADERBOARD & CHAMPIONS */}
+      <section id="leaderboard" className="py-16 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full space-y-8">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <span className="text-xs font-extrabold uppercase tracking-[0.25em] text-red-600">
+              Kumite Championships
+            </span>
+            <h2 className="text-3xl font-black tracking-tight text-zinc-950 mt-1">
+              Tournament Leaderboard &amp; Champions
+            </h2>
+            <p className="text-xs sm:text-sm text-zinc-500 mt-1">
+              Top 10 academy fighters, Weekly &amp; Monthly Kumite champions, and official tournament history
+            </p>
+          </div>
+
+          <div className="inline-flex rounded-xl bg-zinc-200/75 p-1">
+            {[
+              { id: "overall", label: "Top 10 Overall" },
+              { id: "weekly", label: "Weekly Rankings" },
+              { id: "monthly", label: "Monthly Rankings" },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setRankTab(t.id)}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  rankTab === t.id
+                    ? "bg-red-600 text-white shadow-xs"
+                    : "text-zinc-600 hover:text-zinc-950"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Weekly & Monthly Champions Showcase */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Weekly Champions */}
+          <div className="rounded-2xl bg-white border border-zinc-200 p-5 shadow-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Crown className="w-5 h-5 text-blue-600" />
+                <h3 className="text-base font-extrabold text-zinc-950">
+                  Weekly Kumite Champions
+                </h3>
+              </div>
+              <span className="text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                Weekly
+              </span>
+            </div>
+
+            {leaderboard.weekly_champions.length === 0 ? (
+              <div className="py-6 text-center text-xs text-zinc-500 font-medium bg-zinc-50 rounded-xl border border-dashed border-zinc-200">
+                No Data Available
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {leaderboard.weekly_champions.map((c) => (
+                  <div
+                    key={c.tournament_id}
+                    className="flex items-center justify-between gap-3 p-3 rounded-xl bg-zinc-50 border border-zinc-200"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <StudentAvatar
+                        name={c.champion_name}
+                        photoUrl={c.champion_photo}
+                        size="md"
+                        bgClass="bg-blue-600 text-white"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-extrabold text-sm text-zinc-950 truncate">
+                          {c.champion_name}
+                        </p>
+                        <p className="text-xs text-zinc-500 truncate">
+                          {c.tournament_name} • {formatDateNice(c.scheduled_date)}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 text-[11px] font-black shrink-0">
+                      🏆 Champion
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Monthly Champions */}
+          <div className="rounded-2xl bg-white border border-zinc-200 p-5 shadow-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trophy className="w-5 h-5 text-red-600" />
+                <h3 className="text-base font-extrabold text-zinc-950">
+                  Monthly Kumite Champions
+                </h3>
+              </div>
+              <span className="text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-red-100 text-red-700">
+                Monthly
+              </span>
+            </div>
+
+            {leaderboard.monthly_champions.length === 0 ? (
+              <div className="py-6 text-center text-xs text-zinc-500 font-medium bg-zinc-50 rounded-xl border border-dashed border-zinc-200">
+                No Data Available
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {leaderboard.monthly_champions.map((c) => (
+                  <div
+                    key={c.tournament_id}
+                    className="flex items-center justify-between gap-3 p-3 rounded-xl bg-zinc-50 border border-zinc-200"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <StudentAvatar
+                        name={c.champion_name}
+                        photoUrl={c.champion_photo}
+                        size="md"
+                        bgClass="bg-red-600 text-white"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-extrabold text-sm text-zinc-950 truncate">
+                          {c.champion_name}
+                        </p>
+                        <p className="text-xs text-zinc-500 truncate">
+                          {c.tournament_name} • {formatDateNice(c.scheduled_date)}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 text-[11px] font-black shrink-0">
+                      🏆 Champion
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Top 10 Current Rankings Table */}
+        {(() => {
+          const activeList =
+            rankTab === "weekly"
+              ? leaderboard.top_weekly
+              : rankTab === "monthly"
+              ? leaderboard.top_monthly
+              : leaderboard.top_overall;
+          return (
+            <div className="rounded-2xl bg-white border border-zinc-200 shadow-xs overflow-hidden">
+              <div className="px-5 py-4 border-b border-zinc-200 bg-zinc-50 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Medal className="w-5 h-5 text-red-600" />
+                  <h3 className="text-base font-extrabold text-zinc-950">
+                    Top 10 Ranked Students (
+                    {rankTab === "weekly"
+                      ? "Weekly"
+                      : rankTab === "monthly"
+                      ? "Monthly"
+                      : "Overall"}
+                    )
+                  </h3>
+                </div>
+                <span className="text-xs text-zinc-500 font-semibold">
+                  Current Official Rankings
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-zinc-950 text-white text-xs uppercase">
+                    <tr>
+                      <th className="py-3 px-4">Rank</th>
+                      <th className="py-3 px-4">Student</th>
+                      <th className="py-3 px-4">Belt</th>
+                      <th className="py-3 px-4 text-center">Titles</th>
+                      <th className="py-3 px-4 text-center">Total Wins</th>
+                      <th className="py-3 px-4 text-center">Win Rate</th>
+                      <th className="py-3 px-4 text-right">Points</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100">
+                    {activeList.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-zinc-500 font-medium">
+                          No Data Available
+                        </td>
+                      </tr>
+                    ) : (
+                      activeList.map((r) => (
+                        <tr key={r.student_id} className="hover:bg-zinc-50">
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-flex w-8 h-8 rounded-full items-center justify-center font-black text-xs ${
+                                r.current_rank === 1
+                                  ? "bg-amber-400 text-zinc-950"
+                                  : r.current_rank === 2
+                                  ? "bg-zinc-300 text-zinc-950"
+                                  : r.current_rank === 3
+                                  ? "bg-amber-700 text-white"
+                                  : "bg-zinc-100 text-zinc-700"
+                              }`}
+                            >
+                              #{r.current_rank}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-3">
+                              <StudentAvatar name={r.name} photoUrl={r.photo_url} size="sm" />
+                              <div>
+                                <p className="font-bold text-zinc-950">{r.name}</p>
+                                <p className="font-mono text-[11px] font-bold text-red-600">
+                                  {r.student_code}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-zinc-600">{r.belt_rank}</td>
+                          <td className="py-3 px-4 text-center font-black text-amber-600">
+                            {r.championships_won}
+                          </td>
+                          <td className="py-3 px-4 text-center font-black text-emerald-700">
+                            {r.matches_won}
+                          </td>
+                          <td className="py-3 px-4 text-center text-xs font-semibold text-zinc-600">
+                            {r.win_rate}%
+                          </td>
+                          <td className="py-3 px-4 text-right font-black text-zinc-950">
+                            {r.ranking_points}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Published Tournament History */}
+        <div className="rounded-2xl bg-white border border-zinc-200 shadow-xs overflow-hidden">
+          <div className="px-5 py-4 border-b border-zinc-200 bg-zinc-50">
+            <h3 className="text-base font-extrabold text-zinc-950">
+              Official Tournament History
+            </h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-zinc-100 text-zinc-700 text-xs uppercase">
+                <tr>
+                  <th className="py-2.5 px-4">Tournament</th>
+                  <th className="py-2.5 px-4">Type</th>
+                  <th className="py-2.5 px-4">Date</th>
+                  <th className="py-2.5 px-4">Champion</th>
+                  <th className="py-2.5 px-4">Runner-Up</th>
+                  <th className="py-2.5 px-4 text-center">Participants</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {leaderboard.history.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-zinc-500 font-medium">
+                      No Data Available
+                    </td>
+                  </tr>
+                ) : (
+                  leaderboard.history.map((h) => (
+                    <tr key={h.id} className="hover:bg-zinc-50">
+                      <td className="py-3 px-4 font-bold text-zinc-950">
+                        {h.tournament_name}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                            h.tournament_type === "Weekly"
+                              ? "bg-blue-100 text-blue-800"
+                              : "bg-purple-100 text-purple-800"
+                          }`}
+                        >
+                          {h.tournament_type}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-zinc-600">
+                        {formatDateNice(h.scheduled_date)}
+                      </td>
+                      <td className="py-3 px-4 font-bold text-emerald-700">
+                        🏆 {h.champion_name}
+                      </td>
+                      <td className="py-3 px-4 text-zinc-600">
+                        {h.runner_up_name || "—"}
+                      </td>
+                      <td className="py-3 px-4 text-center font-semibold">
+                        {h.participant_count}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       </section>

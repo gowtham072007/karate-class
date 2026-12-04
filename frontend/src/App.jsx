@@ -8,6 +8,8 @@ import {
   ScrollText,
   FileBarChart2,
   Trophy,
+  Swords,
+  Medal,
   UserCog,
   Menu,
   X,
@@ -37,6 +39,8 @@ import FeesView from "./views/FeesView";
 import TimetableView from "./views/TimetableView";
 import RulesView from "./views/RulesView";
 import ScorecardView from "./views/ScorecardView";
+import TournamentsView from "./views/TournamentsView";
+import AdminLeaderboardView from "./views/AdminLeaderboardView";
 import ReportsView from "./views/ReportsView";
 import AdminAccountsView from "./views/AdminAccountsView";
 
@@ -48,6 +52,8 @@ const BASE_NAV_ITEMS = [
   { id: "timetable", label: "Timetable", icon: Clock },
   { id: "rules", label: "Class Rules", icon: ScrollText },
   { id: "scorecard", label: "Scorecard", icon: Trophy },
+  { id: "tournaments", label: "Tournaments", icon: Swords },
+  { id: "leaderboard", label: "Leaderboard", icon: Medal },
   { id: "reports", label: "Reports", icon: FileBarChart2 },
 ];
 
@@ -524,6 +530,12 @@ export default function App() {
               userRole={currentUser.role}
               notify={notify}
             />
+          )}
+          {activeView === "tournaments" && (
+            <TournamentsView notify={notify} />
+          )}
+          {activeView === "leaderboard" && (
+            <AdminLeaderboardView notify={notify} />
           )}
           {activeView === "reports" && (
             <ReportsView batches={batches} notify={notify} />

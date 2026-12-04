@@ -11,6 +11,7 @@ os.environ["KARATE_DB_PATH"] = str(Path(TEST_DB_DIR) / "test_academy.db")
 
 from backend import auth as auth_mod  # noqa: E402
 from backend import main as api  # noqa: E402
+from backend import tournaments as tour_api  # noqa: E402
 from backend.database import get_connection  # noqa: E402
 from backend.models import (  # noqa: E402
     AcademySettingsUpdate,
@@ -31,6 +32,13 @@ from backend.models import (  # noqa: E402
     StudentFeeSet,
     StudentUpdate,
     TimetableCreate,
+    TournamentCreate,
+    TournamentGenerateBracket,
+    TournamentMatchConfirm,
+    TournamentMatchCorrect,
+    TournamentPublishUpdate,
+    TournamentRegisterParticipants,
+    TournamentSettingsUpdate,
 )
 
 
@@ -366,6 +374,198 @@ def test_two_level_login_rbac_and_audit_tracking():
     api.delete_student(s2["id"], actor=master_actor)
     api.delete_batch(batch["id"], actor=master_actor)
     api.delete_admin_account(admin_id, actor=master_actor)
+
+
+def test_kumite_tournament_bracket_scoring_and_leaderboard():
+    master_res = api.master_login(LoginRequest(username="master1", password="MasterPassword123"))
+    master_actor = _actor_from_token(master_res["token"])
+
+    # Public leaderboard must start empty
+    pub_lb = tour_api.get_public_leaderboard()
+    assert pub_lb["top_overall"] == []
+    assert pub_lb["history"] == []
+
+    # Disable Weekly type -> creation blocked; Enable -> creation succeeds
+    tour_api.update_tournament_settings(
+        TournamentSettingsUpdate(weekly_tournament_enabled=False, monthly_tournament_enabled=True),
+        actor=master_actor,
+    )
+    with pytest.raises(HTTPException) as blocked_weekly:
+        tour_api.create_tournament(
+            TournamentCreate(
+                name="Blocked Weekly",
+                tournament_type="Weekly",
+                scheduled_date="2026-12-04",
+            ),
+            actor=master_actor,
+        )
+    assert blocked_weekly.value.status_code == 400
+
+    tour_api.update_tournament_settings(
+        TournamentSettingsUpdate(weekly_tournament_enabled=True, monthly_tournament_enabled=True),
+        actor=master_actor,
+    )
+
+    # Create 3 real students
+    f1 = api.create_student(
+        StudentCreate(
+            student_code="KRT-T01",
+            name="Fighter Alpha",
+            age=15,
+            gender="Male",
+            phone="9000010001",
+            joining_date="2026-12-01",
+            belt_rank="Brown Belt",
+        ),
+        actor=master_actor,
+    )
+    f2 = api.create_student(
+        StudentCreate(
+            student_code="KRT-T02",
+            name="Fighter Beta",
+            age=16,
+            gender="Male",
+            phone="9000010002",
+            joining_date="2026-12-01",
+            belt_rank="Brown Belt",
+        ),
+        actor=master_actor,
+    )
+    f3 = api.create_student(
+        StudentCreate(
+            student_code="KRT-T03",
+            name="Fighter Gamma",
+            age=15,
+            gender="Male",
+            phone="9000010003",
+            joining_date="2026-12-01",
+            belt_rank="Black Belt",
+        ),
+        actor=master_actor,
+    )
+
+    weekly_detail = tour_api.create_tournament(
+        TournamentCreate(
+            name="Weekly Open Kumite #1",
+            tournament_type="Weekly",
+            scheduled_date="2026-12-04",
+            pairing_mode="manual",
+        ),
+        actor=master_actor,
+    )
+    tid = weekly_detail["tournament"]["id"]
+
+    # Register all 3 fighters & verify duplicate registration prevention
+    reg = tour_api.register_participants(
+        tid,
+        TournamentRegisterParticipants(
+            select_all_eligible=False,
+            student_ids=[f1["id"], f2["id"], f3["id"]],
+        ),
+        actor=master_actor,
+    )
+    assert reg["added"] == 3
+
+    with pytest.raises(HTTPException) as dup_exc:
+        tour_api.register_participants(
+            tid,
+            TournamentRegisterParticipants(student_ids=[f1["id"]]),
+            actor=master_actor,
+        )
+    assert dup_exc.value.status_code == 400
+
+    # Generate bracket for 3 fighters -> 1 Semi-Final match + 1 Bye auto-advanced to Final
+    gen = tour_api.generate_knockout_bracket(
+        tid,
+        TournamentGenerateBracket(pairing_mode="manual"),
+        actor=master_actor,
+    )
+    assert gen["matches_generated"] == 3
+
+    det = tour_api.get_tournament_detail(tid, actor=master_actor)
+    r1_playable = [m for m in det["matches"] if m["round_number"] == 1 and not m["is_bye"]]
+    r1_bye = [m for m in det["matches"] if m["round_number"] == 1 and m["is_bye"]]
+    assert len(r1_playable) == 1
+    assert len(r1_bye) == 1
+
+    # Confirm Round 1 playable match -> Red wins and advances to Final
+    m1 = r1_playable[0]
+    tour_api.confirm_tournament_match(
+        m1["id"],
+        TournamentMatchConfirm(
+            red_score=5,
+            blue_score=2,
+            red_yuko=2,
+            red_ippon=1,
+            blue_wazaari=1,
+            winner_corner="Red",
+            win_reason="Points (Full Time)",
+        ),
+        actor=master_actor,
+    )
+
+    det2 = tour_api.get_tournament_detail(tid, actor=master_actor)
+    final_match = [m for m in det2["matches"] if m["next_match_id"] is None][0]
+    assert final_match["red_student_id"] == m1["red_student_id"]
+    assert final_match["blue_student_id"] == r1_bye[0]["red_student_id"]
+
+    # Confirm Final -> Champion declared + Leaderboard updated
+    tour_api.confirm_tournament_match(
+        final_match["id"],
+        TournamentMatchConfirm(
+            red_score=8,
+            blue_score=0,
+            red_ippon=2,
+            red_wazaari=1,
+            winner_corner="Red",
+            win_reason="Winning Gap (8 pts)",
+        ),
+        actor=master_actor,
+    )
+
+    det3 = tour_api.get_tournament_detail(tid, actor=master_actor)
+    assert det3["tournament"]["status"] == "Completed"
+    assert det3["tournament"]["champion_student_id"] == final_match["red_student_id"]
+
+    # Result correction on Final with audit log
+    tour_api.correct_tournament_match(
+        final_match["id"],
+        TournamentMatchCorrect(
+            red_score=3,
+            blue_score=4,
+            winner_corner="Blue",
+            win_reason="Scoring Correction",
+            correction_reason="Video review awarded AO late waza-ari",
+        ),
+        actor=master_actor,
+    )
+    admin_lb = tour_api.get_admin_leaderboard(
+        tournament_type="Weekly", age_group=None, gender=None, belt_rank=None, search=None, actor=master_actor
+    )
+    assert len(admin_lb["audit_logs"]) == 1
+    assert admin_lb["rankings"][0]["student_id"] == final_match["blue_student_id"]
+    assert admin_lb["rankings"][0]["championships_won"] == 1
+
+    # Weekly vs Monthly separation: Monthly leaderboard must still be empty
+    pub_lb2 = tour_api.get_public_leaderboard()
+    assert len(pub_lb2["top_weekly"]) == 3
+    assert pub_lb2["top_monthly"] == []
+    assert len(pub_lb2["weekly_champions"]) == 1
+    assert pub_lb2["weekly_champions"][0]["champion_student_id"] == final_match["blue_student_id"]
+
+    # Unpublish hides tournament from public homepage leaderboard
+    tour_api.toggle_tournament_publish(
+        tid, TournamentPublishUpdate(is_published=False), actor=master_actor
+    )
+    pub_lb3 = tour_api.get_public_leaderboard()
+    assert pub_lb3["top_overall"] == []
+    assert pub_lb3["weekly_champions"] == []
+
+    # Clean up test tournament & fighters
+    tour_api.delete_tournament(tid, actor=master_actor)
+    api.delete_student(f1["id"], actor=master_actor)
+    api.delete_student(f2["id"], actor=master_actor)
+    api.delete_student(f3["id"], actor=master_actor)
 
 
 def test_frontend_dist_exists():

@@ -1229,10 +1229,10 @@ def create_student(
             """
             INSERT INTO students (
                 student_code, name, age, gender, phone, address, joining_date,
-                batch_id, belt_rank, monthly_fee, status, notes,
+                batch_id, belt_rank, monthly_fee, status, photo_url, notes,
                 created_by_role, created_by_id, created_by_name,
                 updated_by_role, updated_by_id, updated_by_name
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 code,
@@ -1246,6 +1246,7 @@ def create_student(
                 payload.belt_rank.strip() or "White Belt",
                 payload.monthly_fee,
                 payload.status,
+                payload.photo_url.strip(),
                 payload.notes.strip(),
                 actor["role"],
                 actor["id"],
@@ -1297,7 +1298,7 @@ def update_student(
             UPDATE students SET
                 student_code = ?, name = ?, age = ?, gender = ?, phone = ?,
                 address = ?, joining_date = ?, batch_id = ?, belt_rank = ?,
-                monthly_fee = ?, status = ?, notes = ?,
+                monthly_fee = ?, status = ?, photo_url = ?, notes = ?,
                 updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
             WHERE id = ?
             """,
@@ -1313,6 +1314,7 @@ def update_student(
                 payload.belt_rank.strip() or "White Belt",
                 payload.monthly_fee,
                 payload.status,
+                payload.photo_url.strip(),
                 payload.notes.strip(),
                 actor["role"],
                 actor["id"],
@@ -2971,6 +2973,10 @@ def get_scorecard_reports(
     finally:
         conn.close()
 
+
+from .tournaments import router as tournaments_router
+
+app.include_router(tournaments_router)
 
 # ---------------- FRONTEND STATIC SERVING ----------------
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
