@@ -1,5 +1,6 @@
 import base64
 import math
+import os
 import random
 import re
 import sqlite3
@@ -7,6 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -586,12 +588,53 @@ def upload_student_photo(
     if len(decoded) > 3 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Photo file must be under 3 MB.")
 
-    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     fname = f"{uuid.uuid4().hex}.{ext}"
-    out_path = MEDIA_DIR / fname
-    out_path.write_bytes(decoded)
+    mime_type = f"image/{'jpeg' if ext == 'jpg' else ext}"
 
-    photo_url = f"/api/public/media/students/{fname}"
+    supabase_url = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/")
+    service_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    bucket = (os.environ.get("SUPABASE_STORAGE_BUCKET") or "student-photos").strip()
+
+    storage_backend = "local"
+    if supabase_url and service_key:
+        headers = {
+            "Authorization": f"Bearer {service_key}",
+            "apikey": service_key,
+        }
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                # Ensure public storage bucket exists (idempotent)
+                b_resp = client.post(
+                    f"{supabase_url}/storage/v1/bucket",
+                    headers={**headers, "Content-Type": "application/json"},
+                    json={"id": bucket, "name": bucket, "public": True},
+                )
+                if b_resp.status_code not in (200, 201, 409):
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Supabase Storage bucket error ({b_resp.status_code}): {b_resp.text}",
+                    )
+                up_resp = client.post(
+                    f"{supabase_url}/storage/v1/object/{bucket}/{fname}",
+                    headers={**headers, "Content-Type": mime_type, "x-upsert": "true"},
+                    content=decoded,
+                )
+                if up_resp.status_code not in (200, 201):
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Supabase Storage upload failed ({up_resp.status_code}): {up_resp.text}",
+                    )
+            photo_url = f"{supabase_url}/storage/v1/object/public/{bucket}/{fname}"
+            storage_backend = "supabase"
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Supabase Storage connection error: {exc}")
+    else:
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = MEDIA_DIR / fname
+        out_path.write_bytes(decoded)
+        photo_url = f"/api/public/media/students/{fname}"
 
     if payload.student_id is not None:
         conn = get_connection()
@@ -604,7 +647,7 @@ def upload_student_photo(
         finally:
             conn.close()
 
-    return {"photo_url": photo_url}
+    return {"photo_url": photo_url, "storage": storage_backend}
 
 
 @router.get("/api/public/media/students/{filename}")

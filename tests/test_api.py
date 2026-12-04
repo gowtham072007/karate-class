@@ -857,6 +857,30 @@ def test_master_only_database_backup_and_restore():
     api.delete_admin_account(adm["id"], actor=master_actor)
 
 
+def test_student_photo_upload_and_camera_payload():
+    import base64
+
+    master_res = api.master_login(LoginRequest(username="master1", password="MasterPassword123"))
+    master_actor = _actor_from_token(master_res["token"])
+
+    # Simulate camera JPEG data URL capture
+    fake_jpg = b"\xff\xd8\xff\xe0" + b"0" * 64 + b"\xff\xd9"
+    data_url = f"data:image/jpeg;base64,{base64.b64encode(fake_jpg).decode()}"
+    res = tour_api.upload_student_photo(
+        tour_api.StudentPhotoUpload(filename="camera_test.jpg", content_base64=data_url),
+        actor=master_actor,
+    )
+    assert res["photo_url"].startswith("/api/public/media/students/")
+    assert res["photo_url"].endswith(".jpg")
+
+    fname = Path(res["photo_url"]).name
+    media_resp = tour_api.get_student_photo(fname)
+    assert Path(media_resp.path).read_bytes() == fake_jpg
+
+    # Clean up uploaded test file
+    Path(media_resp.path).unlink(missing_ok=True)
+
+
 def test_frontend_dist_exists():
     dist_index = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html"
     assert dist_index.exists()

@@ -24,6 +24,7 @@ import { api } from "../../api";
 import Modal from "../../components/Modal";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import PrintableScorecardModal from "../../components/PrintableScorecardModal";
+import StudentAvatar from "../../components/StudentAvatar";
 import { formatDateNice, getTodayISO } from "../../utils/format";
 
 function formatClock(totalSeconds) {
@@ -99,6 +100,15 @@ export default function KumiteScoreboardTab({
     redCounts.yuko * 1 + redCounts.wazaari * 2 + redCounts.ippon * 3;
   const blueScore =
     blueCounts.yuko * 1 + blueCounts.wazaari * 2 + blueCounts.ippon * 3;
+
+  const redStudent = useMemo(
+    () => students.find((s) => String(s.id) === String(redStudentId)) || null,
+    [students, redStudentId]
+  );
+  const blueStudent = useMemo(
+    () => students.find((s) => String(s.id) === String(blueStudentId)) || null,
+    [students, blueStudentId]
+  );
 
   useEffect(() => {
     setWinningGap(defaultMercySpread);
@@ -843,6 +853,14 @@ export default function KumiteScoreboardTab({
             {/* AKA Selector + Digital Score Box */}
             <div className="flex-1 flex flex-col gap-2 min-w-0">
               <div className="flex items-center gap-2">
+                {redStudent && (
+                  <StudentAvatar
+                    name={redStudent.name}
+                    photoUrl={redStudent.photo_url}
+                    size="sm"
+                    bgClass="bg-zinc-950 text-white"
+                  />
+                )}
                 <span className="font-extrabold text-sm sm:text-base tracking-wide text-white shrink-0">
                   AKA
                 </span>
@@ -893,6 +911,14 @@ export default function KumiteScoreboardTab({
             {/* AO Selector + Digital Score Box */}
             <div className="flex-1 flex flex-col gap-2 min-w-0">
               <div className="flex items-center gap-2">
+                {blueStudent && (
+                  <StudentAvatar
+                    name={blueStudent.name}
+                    photoUrl={blueStudent.photo_url}
+                    size="sm"
+                    bgClass="bg-zinc-950 text-white"
+                  />
+                )}
                 <span className="font-extrabold text-sm sm:text-base tracking-wide text-white shrink-0">
                   AO
                 </span>

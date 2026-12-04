@@ -12,11 +12,13 @@ import {
   Award,
   CheckCircle2,
   Camera,
+  Upload,
 } from "lucide-react";
 import { api } from "../api";
 import Modal from "../components/Modal";
 import ConfirmDialog from "../components/ConfirmDialog";
 import StudentAvatar from "../components/StudentAvatar";
+import CameraCaptureModal from "../components/CameraCaptureModal";
 import {
   BELT_RANKS,
   formatCurrency,
@@ -75,6 +77,7 @@ export default function StudentsView({
   const [form, setForm] = useState(emptyStudentForm);
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailData, setDetailData] = useState(null);
@@ -152,28 +155,39 @@ export default function StudentsView({
     setFormOpen(true);
   };
 
+  const uploadStudentPhotoDataUrl = async (filename, dataUrl) => {
+    setUploadingPhoto(true);
+    try {
+      const res = await api.uploadStudentPhoto({
+        filename,
+        content_base64: dataUrl,
+      });
+      setForm((prev) => ({ ...prev, photo_url: res.photo_url }));
+      notify("Student photo saved");
+      return true;
+    } catch (err) {
+      notify(err.message, "error");
+      return false;
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const handlePhotoFileChange = (e) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+    if (!/\.(jpe?g|png)$/i.test(file.name)) {
+      notify("Please select a JPG, JPEG, or PNG photo", "error");
+      return;
+    }
     if (file.size > 3 * 1024 * 1024) {
       notify("Photo must be under 3 MB", "error");
       return;
     }
     const reader = new FileReader();
     reader.onload = async () => {
-      setUploadingPhoto(true);
-      try {
-        const res = await api.uploadStudentPhoto({
-          filename: file.name,
-          content_base64: String(reader.result),
-        });
-        setForm((prev) => ({ ...prev, photo_url: res.photo_url }));
-        notify("Student photo uploaded");
-      } catch (err) {
-        notify(err.message, "error");
-      } finally {
-        setUploadingPhoto(false);
-      }
+      await uploadStudentPhotoDataUrl(file.name, String(reader.result));
     };
     reader.readAsDataURL(file);
   };
@@ -487,37 +501,46 @@ export default function StudentsView({
         maxWidth="max-w-2xl"
       >
         <form onSubmit={handleSaveStudent} className="space-y-4">
-          {/* Student Photo Upload */}
-          <div className="flex flex-wrap items-center gap-4 p-3 rounded-xl bg-zinc-50 border border-zinc-200">
+          {/* Student Photo Upload & Direct Camera Capture */}
+          <div className="flex flex-wrap items-center gap-4 p-3.5 rounded-xl bg-zinc-50 border border-zinc-200">
             <StudentAvatar
               name={form.name || "K"}
               photoUrl={form.photo_url}
-              size="lg"
+              size="xl"
             />
             <div className="flex-1 min-w-[200px]">
               <p className="text-xs font-bold uppercase text-zinc-700">
                 Student Photo (Optional)
               </p>
               <p className="text-[11px] text-zinc-500">
-                Shown on Kumite Tournament Scoreboard &amp; Leaderboard
+                Upload JPG/PNG or capture live with your device camera • Shown on Kumite Scoreboard &amp; Leaderboard
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold cursor-pointer">
-                <Camera className="w-3.5 h-3.5 text-red-500" />
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold cursor-pointer">
+                <Upload className="w-3.5 h-3.5 text-zinc-200" />
                 {uploadingPhoto ? "Uploading..." : "Upload Photo"}
                 <input
                   type="file"
-                  accept="image/png,image/jpeg,image/webp"
+                  accept="image/png,image/jpeg,.jpg,.jpeg,.png"
                   onChange={handlePhotoFileChange}
                   className="hidden"
                 />
               </label>
+              <button
+                type="button"
+                onClick={() => setCameraOpen(true)}
+                disabled={uploadingPhoto}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                Take Photo
+              </button>
               {form.photo_url && (
                 <button
                   type="button"
                   onClick={() => setForm((prev) => ({ ...prev, photo_url: "" }))}
-                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-zinc-600 bg-zinc-200 hover:bg-zinc-300 cursor-pointer"
+                  className="px-2.5 py-2 rounded-xl text-xs font-semibold text-zinc-600 bg-zinc-200 hover:bg-zinc-300 cursor-pointer"
                 >
                   Remove
                 </button>
@@ -999,6 +1022,16 @@ export default function StudentsView({
             ? `Are you sure you want to delete ${deleteTarget.name} (${deleteTarget.student_code})? This will also remove their attendance and fee payment history.`
             : ""
         }
+      />
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        uploading={uploadingPhoto}
+        onUsePhoto={async (dataUrl, fname) => {
+          const ok = await uploadStudentPhotoDataUrl(fname, dataUrl);
+          if (ok) setCameraOpen(false);
+        }}
       />
 
       <ConfirmDialog
