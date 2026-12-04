@@ -138,6 +138,10 @@ html.dark textarea::placeholder {
   font-family: "Poppins", "Inter", system-ui, -apple-system, sans-serif;
 }
 
+.font-scoreboard {
+  font-family: "Chakra Petch", "Consolas", monospace;
+}
+
 /* Custom sleek scrollbar */
 ::-webkit-scrollbar {
   width: 7px;

@@ -11,16 +11,19 @@ import {
   Trophy,
   SlidersHorizontal,
   AlertTriangle,
+  ArrowLeftRight,
+  ArrowLeft,
+  Maximize2,
+  Minimize2,
+  HelpCircle,
   Plus,
   Minus,
-  Flag,
 } from "lucide-react";
 import { api } from "../../api";
+import Modal from "../../components/Modal";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import PrintableScorecardModal from "../../components/PrintableScorecardModal";
 import { formatDateNice, getTodayISO } from "../../utils/format";
-
-const PENALTY_LABELS = ["C1", "C2", "C3", "HC", "H"];
 
 function formatClock(totalSeconds) {
   const sec = Math.max(0, Math.floor(totalSeconds));
@@ -37,11 +40,11 @@ export default function KumiteScoreboardTab({
   notify,
 }) {
   const defaultDuration = config?.kumite_default_duration ?? 120;
-  const mercySpread = config?.kumite_mercy_spread ?? 8;
+  const defaultMercySpread = config?.kumite_mercy_spread ?? 8;
   const maxPenalties = config?.kumite_max_penalties ?? 4;
   const useSenshu = config?.kumite_use_senshu ?? true;
 
-  // Match setup & state
+  // Match metadata
   const [editingId, setEditingId] = useState(null);
   const [competitionName, setCompetitionName] = useState("");
   const [category, setCategory] = useState("");
@@ -51,24 +54,30 @@ export default function KumiteScoreboardTab({
   const [blueStudentId, setBlueStudentId] = useState("");
   const [notes, setNotes] = useState("");
 
-  // Clock
+  // Clock & gap
   const [durationSec, setDurationSec] = useState(defaultDuration);
   const [timeLeft, setTimeLeft] = useState(defaultDuration);
   const [running, setRunning] = useState(false);
+  const [winningGap, setWinningGap] = useState(defaultMercySpread);
 
-  // Scores & breakdowns
+  // Scores, stacks, penalties & forfeit (Kiken)
   const [redCounts, setRedCounts] = useState({ yuko: 0, wazaari: 0, ippon: 0 });
   const [blueCounts, setBlueCounts] = useState({ yuko: 0, wazaari: 0, ippon: 0 });
-  const [redPenalties, setRedPenalties] = useState(0);
+  const [redStack, setRedStack] = useState([]);
+  const [blueStack, setBlueStack] = useState([]);
+  const [redPenalties, setRedPenalties] = useState(0); // 0..5 (1=1C, 2=2C, 3=3C, 4=HC, 5=H)
   const [bluePenalties, setBluePenalties] = useState(0);
+  const [kikenCorner, setKikenCorner] = useState("None"); // None | Red | Blue
   const [senshu, setSenshu] = useState("None"); // None | Red | Blue
-  const [hanteiWinner, setHanteiWinner] = useState("Draw"); // used only when tied at 00:00 without Senshu
+  const [hanteiWinner, setHanteiWinner] = useState("Draw");
+  const [actionHistory, setActionHistory] = useState([]);
+
   const [confirmOnAdd, setConfirmOnAdd] = useState(false);
-
-  // Confirmation modal state for Add / Subtract / Reset
   const [pendingAction, setPendingAction] = useState(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
-  // History
+  // Match history
   const [matches, setMatches] = useState([]);
   const [loadingMatches, setLoadingMatches] = useState(true);
   const [search, setSearch] = useState("");
@@ -83,7 +92,6 @@ export default function KumiteScoreboardTab({
   const blueScore =
     blueCounts.yuko * 1 + blueCounts.wazaari * 2 + blueCounts.ippon * 3;
 
-  // Sync default duration when not mid-match
   useEffect(() => {
     if (!running && !editingId && timeLeft === durationSec && redScore === 0 && blueScore === 0) {
       setDurationSec(defaultDuration);
@@ -92,7 +100,10 @@ export default function KumiteScoreboardTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [defaultDuration]);
 
-  // Countdown interval
+  useEffect(() => {
+    setWinningGap(defaultMercySpread);
+  }, [defaultMercySpread]);
+
   useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => {
@@ -109,6 +120,12 @@ export default function KumiteScoreboardTab({
 
   // Automatic Winner Engine
   const matchOutcome = useMemo(() => {
+    if (kikenCorner === "Red") {
+      return { winner: "Blue", reason: "Kiken (Red Forfeit)", decided: true };
+    }
+    if (kikenCorner === "Blue") {
+      return { winner: "Red", reason: "Kiken (Blue Forfeit)", decided: true };
+    }
     if (redPenalties >= maxPenalties) {
       return {
         winner: "Blue",
@@ -123,17 +140,17 @@ export default function KumiteScoreboardTab({
         decided: true,
       };
     }
-    if (mercySpread > 0 && redScore - blueScore >= mercySpread) {
+    if (winningGap > 0 && redScore - blueScore >= winningGap) {
       return {
         winner: "Red",
-        reason: `${mercySpread}-Point Spread (Kachi)`,
+        reason: `Winning Gap (${winningGap} pts)`,
         decided: true,
       };
     }
-    if (mercySpread > 0 && blueScore - redScore >= mercySpread) {
+    if (winningGap > 0 && blueScore - redScore >= winningGap) {
       return {
         winner: "Blue",
-        reason: `${mercySpread}-Point Spread (Kachi)`,
+        reason: `Winning Gap (${winningGap} pts)`,
         decided: true,
       };
     }
@@ -153,11 +170,10 @@ export default function KumiteScoreboardTab({
       };
     }
 
-    // Scores tied
     if (useSenshu && senshu !== "None") {
       return {
         winner: senshu,
-        reason: "Senshu (First Unopposed Point)",
+        reason: "Senshu (First Point Advantage)",
         decided: timeLeft === 0,
       };
     }
@@ -172,33 +188,43 @@ export default function KumiteScoreboardTab({
 
     return {
       winner: "Draw",
-      reason: timeLeft === 0 ? "Tied at Full Time" : "Match In Progress",
+      reason: timeLeft === 0 ? "Tied at Full Time" : "Ready / In Progress",
       decided: false,
     };
   }, [
+    kikenCorner,
     redScore,
     blueScore,
     redPenalties,
     bluePenalties,
     maxPenalties,
-    mercySpread,
+    winningGap,
     useSenshu,
     senshu,
     timeLeft,
     hanteiWinner,
   ]);
 
-  // Auto-stop clock when Mercy Spread or Hansoku DQ triggers
   useEffect(() => {
     if (
       running &&
-      (redPenalties >= maxPenalties ||
+      (kikenCorner !== "None" ||
+        redPenalties >= maxPenalties ||
         bluePenalties >= maxPenalties ||
-        (mercySpread > 0 && Math.abs(redScore - blueScore) >= mercySpread))
+        (winningGap > 0 && Math.abs(redScore - blueScore) >= winningGap))
     ) {
       setRunning(false);
     }
-  }, [running, redScore, blueScore, redPenalties, bluePenalties, mercySpread, maxPenalties]);
+  }, [
+    running,
+    kikenCorner,
+    redScore,
+    blueScore,
+    redPenalties,
+    bluePenalties,
+    winningGap,
+    maxPenalties,
+  ]);
 
   const loadMatches = useCallback(async () => {
     setLoadingMatches(true);
@@ -220,17 +246,49 @@ export default function KumiteScoreboardTab({
     return () => clearTimeout(t);
   }, [loadMatches]);
 
-  const executePointChange = (corner, type, delta) => {
+  const pushSnapshot = () => {
+    setActionHistory((prev) => [
+      ...prev.slice(-24),
+      {
+        redCounts: { ...redCounts },
+        blueCounts: { ...blueCounts },
+        redStack: [...redStack],
+        blueStack: [...blueStack],
+        redPenalties,
+        bluePenalties,
+        senshu,
+        kikenCorner,
+      },
+    ]);
+  };
+
+  const handleUndoLast = () => {
+    if (actionHistory.length === 0) {
+      notify("Nothing to undo", "error");
+      return;
+    }
+    const last = actionHistory[actionHistory.length - 1];
+    setRedCounts(last.redCounts);
+    setBlueCounts(last.blueCounts);
+    setRedStack(last.redStack);
+    setBlueStack(last.blueStack);
+    setRedPenalties(last.redPenalties);
+    setBluePenalties(last.bluePenalties);
+    setSenshu(last.senshu);
+    setKikenCorner(last.kikenCorner);
+    setActionHistory((prev) => prev.slice(0, -1));
+  };
+
+  const executeAddPoint = (corner, type) => {
+    pushSnapshot();
     const isRed = corner === "Red";
     const setter = isRed ? setRedCounts : setBlueCounts;
+    const stackSetter = isRed ? setRedStack : setBlueStack;
 
-    setter((prev) => {
-      const nextVal = Math.max(0, prev[type] + delta);
-      return { ...prev, [type]: nextVal };
-    });
+    setter((prev) => ({ ...prev, [type]: prev[type] + 1 }));
+    stackSetter((prev) => [...prev, type]);
 
-    if (delta > 0 && useSenshu && senshu === "None") {
-      // Award Senshu automatically on first score if opponent is at 0
+    if (useSenshu && senshu === "None") {
       const oppScore = isRed ? blueScore : redScore;
       if (oppScore === 0) {
         setSenshu(corner);
@@ -238,54 +296,120 @@ export default function KumiteScoreboardTab({
     }
   };
 
-  const requestPointChange = (corner, type, delta) => {
-    const labelMap = { yuko: "Yuko (1 pt)", wazaari: "Waza-ari (2 pts)", ippon: "Ippon (3 pts)" };
-    const currentCount = corner === "Red" ? redCounts[type] : blueCounts[type];
+  const executeSubtractPoint = (corner) => {
+    pushSnapshot();
+    const isRed = corner === "Red";
+    const stack = isRed ? redStack : blueStack;
+    const counts = isRed ? redCounts : blueCounts;
+    const setter = isRed ? setRedCounts : setBlueCounts;
+    const stackSetter = isRed ? setRedStack : setBlueStack;
 
-    if (delta < 0) {
-      if (currentCount <= 0) {
-        notify(`No ${labelMap[type]} points to subtract for ${corner} Corner`, "error");
-        return;
-      }
-      setPendingAction({
-        title: "Confirm Point Subtraction",
-        message: `Subtract ${labelMap[type]} from ${corner} Corner?`,
-        confirmText: "Subtract Points",
-        run: () => executePointChange(corner, type, delta),
-      });
+    if (stack.length > 0) {
+      const lastType = stack[stack.length - 1];
+      setter((prev) => ({ ...prev, [lastType]: Math.max(0, prev[lastType] - 1) }));
+      stackSetter((prev) => prev.slice(0, -1));
       return;
     }
 
-    if (confirmOnAdd) {
-      setPendingAction({
-        title: "Confirm Score Point",
-        message: `Award ${labelMap[type]} to ${corner} Corner?`,
-        confirmText: "Award Points",
-        run: () => executePointChange(corner, type, delta),
-      });
-    } else {
-      executePointChange(corner, type, delta);
+    // Fallback when loaded from history
+    if (counts.yuko > 0) {
+      setter((prev) => ({ ...prev, yuko: prev.yuko - 1 }));
+    } else if (counts.wazaari > 0) {
+      setter((prev) => ({ ...prev, wazaari: prev.wazaari - 1, yuko: prev.yuko + 1 }));
+    } else if (counts.ippon > 0) {
+      setter((prev) => ({ ...prev, ippon: prev.ippon - 1, wazaari: prev.wazaari + 1 }));
     }
   };
 
-  const requestPenaltyChange = (corner, delta) => {
-    const cur = corner === "Red" ? redPenalties : bluePenalties;
-    if (delta < 0) {
-      if (cur <= 0) return;
+  const requestAddPoint = (corner, type) => {
+    const labelMap = {
+      yuko: "Yuko (+1)",
+      wazaari: "Wazaari (+2)",
+      ippon: "Ippon (+3)",
+    };
+    if (confirmOnAdd) {
       setPendingAction({
-        title: "Confirm Penalty Removal",
-        message: `Remove 1 penalty from ${corner} Corner?`,
-        confirmText: "Remove Penalty",
+        title: "Confirm Score Point",
+        message: `Award ${labelMap[type]} to ${corner === "Red" ? "AKA (Red)" : "AO (Blue)"}?`,
+        confirmText: "Award Points",
+        run: () => executeAddPoint(corner, type),
+      });
+    } else {
+      executeAddPoint(corner, type);
+    }
+  };
+
+  const requestSubtractLast = (corner) => {
+    const score = corner === "Red" ? redScore : blueScore;
+    if (score <= 0) {
+      notify(`${corner === "Red" ? "AKA" : "AO"} has 0 points`, "error");
+      return;
+    }
+    const stack = corner === "Red" ? redStack : blueStack;
+    const lastType = stack[stack.length - 1];
+    const ptsText =
+      lastType === "ippon"
+        ? "Ippon (-3 pts)"
+        : lastType === "wazaari"
+        ? "Wazaari (-2 pts)"
+        : "1 point";
+
+    setPendingAction({
+      title: "Confirm Point Subtraction",
+      message: `Subtract ${ptsText} from ${corner === "Red" ? "AKA (Red)" : "AO (Blue)"}?`,
+      confirmText: "Subtract",
+      run: () => executeSubtractPoint(corner),
+    });
+  };
+
+  const setPenaltyLevel = (corner, level) => {
+    pushSnapshot();
+    const cur = corner === "Red" ? redPenalties : bluePenalties;
+    // Clicking active level toggles it down by 1; otherwise sets to clicked level
+    const nextVal = cur === level ? level - 1 : level;
+    if (nextVal < cur) {
+      setPendingAction({
+        title: "Confirm Penalty Adjustment",
+        message: `Reduce ${corner === "Red" ? "AKA (Red)" : "AO (Blue)"} penalty level to ${nextVal}?`,
+        confirmText: "Update Penalty",
         run: () => {
-          if (corner === "Red") setRedPenalties((p) => Math.max(0, p - 1));
-          else setBluePenalties((p) => Math.max(0, p - 1));
+          if (corner === "Red") setRedPenalties(nextVal);
+          else setBluePenalties(nextVal);
         },
       });
       return;
     }
+    if (corner === "Red") setRedPenalties(nextVal);
+    else setBluePenalties(nextVal);
+  };
 
-    if (corner === "Red") setRedPenalties((p) => Math.min(maxPenalties, p + 1));
-    else setBluePenalties((p) => Math.min(maxPenalties, p + 1));
+  const handleToggleKiken = (corner) => {
+    if (kikenCorner === corner) {
+      setKikenCorner("None");
+      return;
+    }
+    setPendingAction({
+      title: "Confirm Kiken (Forfeit)",
+      message: `Mark ${corner === "Red" ? "AKA (Red)" : "AO (Blue)"} as Kiken (Forfeit)? The opponent will win automatically.`,
+      confirmText: "Confirm Kiken",
+      run: () => {
+        pushSnapshot();
+        setKikenCorner(corner);
+      },
+    });
+  };
+
+  const handleSwapCorners = () => {
+    setRedStudentId(blueStudentId);
+    setBlueStudentId(redStudentId);
+  };
+
+  const adjustClock = (deltaSec) => {
+    setTimeLeft((prev) => {
+      const next = Math.max(0, Math.min(1800, prev + deltaSec));
+      if (!running && next > durationSec) setDurationSec(next);
+      return next;
+    });
   };
 
   const applyDurationPreset = (secs) => {
@@ -299,10 +423,14 @@ export default function KumiteScoreboardTab({
     setTimeLeft(durationSec);
     setRedCounts({ yuko: 0, wazaari: 0, ippon: 0 });
     setBlueCounts({ yuko: 0, wazaari: 0, ippon: 0 });
+    setRedStack([]);
+    setBlueStack([]);
     setRedPenalties(0);
     setBluePenalties(0);
+    setKikenCorner("None");
     setSenshu("None");
     setHanteiWinner("Draw");
+    setActionHistory([]);
     if (fullReset) {
       setEditingId(null);
       setNotes("");
@@ -312,7 +440,7 @@ export default function KumiteScoreboardTab({
   const requestReset = () => {
     setPendingAction({
       title: "Reset Match Scoreboard",
-      message: "Reset the timer, points, penalties, and Senshu for the current match?",
+      message: "Reset the match timer, AKA & AO scores, penalties, and Senshu?",
       confirmText: "Reset Match",
       run: () => resetScoreboard(false),
     });
@@ -324,11 +452,11 @@ export default function KumiteScoreboardTab({
       return;
     }
     if (!redStudentId || !blueStudentId) {
-      notify("Please select both Red Corner and Blue Corner students", "error");
+      notify("Please select both AKA (Red) and AO (Blue) students", "error");
       return;
     }
     if (redStudentId === blueStudentId) {
-      notify("Red Corner and Blue Corner must be different students", "error");
+      notify("AKA (Red) and AO (Blue) must be different students", "error");
       return;
     }
 
@@ -388,8 +516,11 @@ export default function KumiteScoreboardTab({
     setTimeLeft(Math.max(0, m.duration_seconds - m.elapsed_seconds));
     setRedCounts({ yuko: m.red_yuko, wazaari: m.red_wazaari, ippon: m.red_ippon });
     setBlueCounts({ yuko: m.blue_yuko, wazaari: m.blue_wazaari, ippon: m.blue_ippon });
+    setRedStack([]);
+    setBlueStack([]);
     setRedPenalties(m.red_penalties);
     setBluePenalties(m.blue_penalties);
+    setKikenCorner("None");
     setSenshu(m.senshu || "None");
     setNotes(m.notes || "");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -407,19 +538,77 @@ export default function KumiteScoreboardTab({
     }
   };
 
-  const redStudent = students.find((s) => String(s.id) === String(redStudentId));
-  const blueStudent = students.find((s) => String(s.id) === String(blueStudentId));
   const isAtoshiBaraku = timeLeft > 0 && timeLeft <= 15;
+
+  const renderPenaltyGrid = (corner) => {
+    const isRed = corner === "Red";
+    const penCount = isRed ? redPenalties : bluePenalties;
+    const isSenshu = senshu === corner;
+
+    const penItems = [
+      { label: "1C", level: 1 },
+      { label: "2C", level: 2 },
+      { label: "3C", level: 3 },
+      { label: "HC", level: 4 },
+      { label: "H", level: 5 },
+    ];
+
+    return (
+      <div className="grid grid-cols-3 border-2 border-yellow-400 bg-black">
+        {penItems.map((item) => {
+          const active = penCount >= item.level;
+          const isH = item.label === "H";
+          return (
+            <button
+              key={item.label}
+              type="button"
+              onClick={() => setPenaltyLevel(corner, item.level)}
+              className={`h-14 sm:h-16 flex items-center justify-center font-extrabold text-xl sm:text-2xl border border-yellow-400/70 transition-colors cursor-pointer ${
+                active
+                  ? isH
+                    ? "bg-red-600 text-white"
+                    : "bg-yellow-400 text-black"
+                  : isH
+                  ? "bg-black text-yellow-400 hover:bg-zinc-900"
+                  : "bg-black text-white hover:bg-zinc-900"
+              }`}
+              title={`Toggle penalty ${item.label}`}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+
+        {/* Bottom-right cell: S (Senshu) */}
+        <button
+          type="button"
+          onClick={() => {
+            if (!useSenshu) return;
+            pushSnapshot();
+            setSenshu((s) => (s === corner ? "None" : corner));
+          }}
+          title="Toggle Senshu (First Unopposed Point)"
+          className={`h-14 sm:h-16 flex items-center justify-center font-extrabold text-xl sm:text-2xl border border-yellow-400/70 transition-colors cursor-pointer ${
+            isSenshu
+              ? "bg-yellow-400 text-black"
+              : "bg-black text-yellow-400 hover:bg-zinc-900"
+          }`}
+        >
+          S
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-6">
-      {/* Match Setup Bar */}
+      {/* Match Setup Strip */}
       <div className="rounded-2xl bg-white border border-zinc-200 p-4 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-zinc-100">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-red-600" />
             <h3 className="text-sm font-extrabold uppercase tracking-wider text-zinc-900">
-              {editingId ? "Editing Saved Kumite Match" : "Kumite Match Setup & Rules"}
+              {editingId ? "Editing Saved Kumite Match" : "Kumite Match Setup"}
             </h3>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -439,7 +628,7 @@ export default function KumiteScoreboardTab({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-zinc-950 text-white hover:bg-zinc-800 cursor-pointer"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 text-red-500" />
-                Rules (Spread: {mercySpread} • Max Pen: {maxPenalties})
+                Rules Config
               </button>
             )}
           </div>
@@ -504,434 +693,407 @@ export default function KumiteScoreboardTab({
         </div>
       </div>
 
-      {/* LARGE ELECTRONIC SCOREBOARD */}
-      <div className="rounded-3xl bg-zinc-950 text-white border-2 border-zinc-800 shadow-2xl overflow-hidden">
-        {/* Top Electronic Status Strip */}
-        <div className="px-6 py-3 bg-black/70 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-zinc-400">
-            <span>{competitionName || "KUMITE ELECTRONIC SCOREBOARD"}</span>
-            {category && <span className="text-zinc-600">•</span>}
-            {category && <span className="text-zinc-300">{category}</span>}
-            <span className="text-zinc-600">•</span>
-            <span className="text-red-400">{roundNumber}</span>
+      {/* ELECTRONIC KUMITE SCOREBOARD */}
+      <div
+        className={`kumite-corner bg-black text-white overflow-hidden shadow-2xl border-2 border-zinc-800 ${
+          isFullscreen
+            ? "fixed inset-0 z-[95] flex flex-col justify-between p-3 sm:p-6 overflow-y-auto"
+            : "rounded-2xl"
+        }`}
+      >
+        {/* Top Live Winner Banner */}
+        <div className="px-4 py-2 bg-zinc-950 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-bold uppercase tracking-widest text-zinc-400">
+            {competitionName || "KUMITE ELECTRONIC SCOREBOARD"}{" "}
+            {category ? `• ${category}` : ""} • {roundNumber}
           </div>
-
-          {/* Live Winner Banner */}
           <div
-            className={`inline-flex items-center gap-2 px-4 py-1 rounded-full text-xs font-black uppercase tracking-wider ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase ${
               matchOutcome.winner === "Red"
                 ? "bg-red-600 text-white"
                 : matchOutcome.winner === "Blue"
-                ? "bg-blue-600 text-white"
+                ? "bg-sky-500 text-white"
                 : "bg-zinc-800 text-zinc-300"
             }`}
           >
             <Trophy className="w-3.5 h-3.5" />
             {matchOutcome.winner === "Red"
-              ? `RED ${matchOutcome.decided ? "WINS" : "LEADS"} (${matchOutcome.reason})`
+              ? `AKA ${matchOutcome.decided ? "WINS" : "LEADS"} (${matchOutcome.reason})`
               : matchOutcome.winner === "Blue"
-              ? `BLUE ${matchOutcome.decided ? "WINS" : "LEADS"} (${matchOutcome.reason})`
+              ? `AO ${matchOutcome.decided ? "WINS" : "LEADS"} (${matchOutcome.reason})`
               : matchOutcome.reason}
           </div>
         </div>
 
-        {/* 3-Column Arena Grid: RED | CLOCK | BLUE */}
-        <div className="grid grid-cols-1 lg:grid-cols-12">
-          {/* RED CORNER (AKA) */}
-          <div className="kumite-corner lg:col-span-5 p-6 bg-gradient-to-br from-red-700 via-red-600 to-red-800 flex flex-col justify-between gap-5">
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="px-3 py-1 rounded-lg bg-black/30 text-xs font-black tracking-widest uppercase">
-                  RED CORNER • AKA
-                </span>
-                {useSenshu && (
-                  <button
-                    type="button"
-                    onClick={() => setSenshu((s) => (s === "Red" ? "None" : "Red"))}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-black cursor-pointer border ${
-                      senshu === "Red"
-                        ? "bg-amber-400 text-zinc-950 border-amber-300"
-                        : "bg-black/25 text-white/75 border-white/20 hover:bg-black/40"
-                    }`}
-                  >
-                    <Flag className="w-3 h-3" />
-                    SENSHU
-                  </button>
-                )}
-              </div>
+        {/* UPPER ARENA: RED (AKA) | SWAP | BLUE (AO) */}
+        <div className="relative grid grid-cols-1 md:grid-cols-2">
+          {/* Center Swap Button */}
+          <button
+            type="button"
+            onClick={handleSwapCorners}
+            title="Swap AKA and AO students"
+            className="hidden md:flex absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-indigo-400 items-center justify-center shadow-xl cursor-pointer"
+          >
+            <ArrowLeftRight className="w-4 h-4" />
+          </button>
 
-              <select
-                value={redStudentId}
-                onChange={(e) => setRedStudentId(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-black/30 border border-white/25 text-white text-sm font-bold focus:outline-none focus:ring-2 focus:ring-white"
-              >
-                <option value="" className="text-zinc-900">
-                  {students.length === 0
-                    ? "No registered students"
-                    : "Select Red Corner Student..."}
-                </option>
-                {students.map((s) => (
-                  <option key={s.id} value={s.id} className="text-zinc-900">
-                    {s.student_code} — {s.name}
-                  </option>
-                ))}
-              </select>
-              {redStudent && (
-                <p className="text-xs text-red-100 mt-1 font-medium">
-                  {redStudent.belt_rank} • {redStudent.batch_name}
-                </p>
-              )}
-            </div>
-
-            {/* Huge Red Score */}
-            <div className="py-4 rounded-2xl bg-black/25 border border-white/15 text-center">
-              <div className="text-7xl sm:text-8xl font-black tracking-tighter leading-none tabular-nums">
-                {redScore}
-              </div>
-              <div className="flex items-center justify-center gap-4 mt-3 text-xs font-bold text-red-100">
-                <span>Yuko: {redCounts.yuko}</span>
-                <span>Waza-ari: {redCounts.wazaari}</span>
-                <span>Ippon: {redCounts.ippon}</span>
-              </div>
-            </div>
-
-            {/* Red Point Controls (Add & Subtract with Confirmation) */}
-            <div className="space-y-2">
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Red", "yuko", 1)}
-                  className="py-2.5 rounded-xl bg-white text-red-700 hover:bg-red-50 font-black text-xs sm:text-sm cursor-pointer shadow-sm"
-                >
-                  +1 Yuko
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Red", "wazaari", 1)}
-                  className="py-2.5 rounded-xl bg-white text-red-700 hover:bg-red-50 font-black text-xs sm:text-sm cursor-pointer shadow-sm"
-                >
-                  +2 Waza-ari
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Red", "ippon", 1)}
-                  className="py-2.5 rounded-xl bg-zinc-950 text-white hover:bg-zinc-900 font-black text-xs sm:text-sm cursor-pointer shadow-sm"
-                >
-                  +3 Ippon
-                </button>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Red", "yuko", -1)}
-                  className="py-1.5 rounded-lg bg-black/30 hover:bg-black/45 text-white/90 text-xs font-bold cursor-pointer"
-                >
-                  -1 Yuko
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Red", "wazaari", -1)}
-                  className="py-1.5 rounded-lg bg-black/30 hover:bg-black/45 text-white/90 text-xs font-bold cursor-pointer"
-                >
-                  -2 Waza-ari
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Red", "ippon", -1)}
-                  className="py-1.5 rounded-lg bg-black/30 hover:bg-black/45 text-white/90 text-xs font-bold cursor-pointer"
-                >
-                  -3 Ippon
-                </button>
-              </div>
-            </div>
-
-            {/* Red Penalties */}
-            <div className="pt-2 border-t border-white/20 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold uppercase mr-1">Penalties:</span>
-                {PENALTY_LABELS.slice(0, maxPenalties).map((lbl, idx) => (
-                  <span
-                    key={lbl}
-                    className={`px-2 py-0.5 rounded text-[11px] font-black ${
-                      idx < redPenalties
-                        ? "bg-amber-400 text-zinc-950"
-                        : "bg-black/30 text-white/40"
-                    }`}
-                  >
-                    {lbl}
-                  </span>
-                ))}
-              </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => requestPenaltyChange("Red", -1)}
-                  className="p-1.5 rounded-lg bg-black/30 hover:bg-black/50 cursor-pointer"
-                  title="Remove penalty"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestPenaltyChange("Red", 1)}
-                  className="p-1.5 rounded-lg bg-black/30 hover:bg-black/50 cursor-pointer"
-                  title="Add penalty"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* CENTER MATCH TIMER & CONTROLS */}
-          <div className="lg:col-span-2 p-6 bg-zinc-950 flex flex-col items-center justify-center gap-5 border-y lg:border-y-0 lg:border-x border-zinc-800">
-            <div className="text-center">
-              <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-zinc-400 mb-2">
-                Match Clock
-              </p>
-              <div
-                className={`text-5xl xl:text-6xl font-black font-mono tracking-tight tabular-nums px-4 py-3 rounded-2xl border-2 ${
-                  timeLeft === 0
-                    ? "text-red-500 border-red-600 bg-red-950/30"
-                    : isAtoshiBaraku
-                    ? "text-amber-400 border-amber-500 bg-amber-950/20 animate-pulse"
-                    : "text-white border-zinc-800 bg-zinc-900"
-                }`}
-              >
-                {formatClock(timeLeft)}
-              </div>
-              {isAtoshiBaraku && (
-                <p className="text-[11px] font-extrabold text-amber-400 uppercase mt-2 tracking-wider">
-                  Atoshi Baraku (15s)
-                </p>
-              )}
-              {timeLeft === 0 && (
-                <p className="text-xs font-black text-red-500 uppercase mt-2 tracking-wider">
-                  YAME • TIME UP
-                </p>
-              )}
-            </div>
-
-            {/* Start / Pause / Reset */}
-            <div className="w-full space-y-2">
-              {!running ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (timeLeft === 0) setTimeLeft(durationSec);
-                    setRunning(true);
-                  }}
-                  className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-600/20"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  Start Timer
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setRunning(false)}
-                  className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-sm flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Pause className="w-4 h-4 fill-current" />
-                  Pause Timer
-                </button>
-              )}
-
+          {/* LEFT HALF: AKA (RED) */}
+          <div className="bg-[#ff1e1e] p-2.5 sm:p-3 flex items-stretch gap-2.5 sm:gap-3">
+            {/* Left Vertical Scoring Buttons */}
+            <div className="w-20 sm:w-24 flex flex-col gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={requestReset}
-                className="w-full py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                onClick={() => requestAddPoint("Red", "ippon")}
+                className="flex-1 py-2.5 rounded-sm bg-black hover:bg-zinc-900 text-white font-bold text-xs sm:text-sm cursor-pointer active:scale-95 transition-transform"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset Match
+                Ippon
+              </button>
+              <button
+                type="button"
+                onClick={() => requestAddPoint("Red", "wazaari")}
+                className="flex-1 py-2.5 rounded-sm bg-black hover:bg-zinc-900 text-white font-bold text-xs sm:text-sm cursor-pointer active:scale-95 transition-transform"
+              >
+                Wazaari
+              </button>
+              <button
+                type="button"
+                onClick={() => requestAddPoint("Red", "yuko")}
+                className="flex-1 py-2.5 rounded-sm bg-black hover:bg-zinc-900 text-white font-bold text-xs sm:text-sm cursor-pointer active:scale-95 transition-transform"
+              >
+                Yuko
+              </button>
+              <button
+                type="button"
+                onClick={() => requestSubtractLast("Red")}
+                title="Subtract points (with confirmation)"
+                className="flex-1 py-2 rounded-sm bg-black hover:bg-zinc-900 text-white font-black text-base cursor-pointer active:scale-95 transition-transform"
+              >
+                -
               </button>
             </div>
 
-            {/* Hantei Tie-breaker if tied at 00:00 */}
-            {timeLeft === 0 && redScore === blueScore && (!useSenshu || senshu === "None") && (
-              <div className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-center space-y-2">
-                <p className="text-[11px] font-bold uppercase text-zinc-400">
-                  Hantei Decision
-                </p>
-                <div className="grid grid-cols-3 gap-1">
-                  {["Red", "Draw", "Blue"].map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => setHanteiWinner(opt)}
-                      className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
-                        hanteiWinner === opt
-                          ? opt === "Red"
-                            ? "bg-red-600 text-white"
-                            : opt === "Blue"
-                            ? "bg-blue-600 text-white"
-                            : "bg-white text-zinc-950"
-                          : "bg-zinc-800 text-zinc-400"
-                      }`}
-                    >
-                      {opt}
-                    </button>
+            {/* AKA Selector + Digital Score Box */}
+            <div className="flex-1 flex flex-col gap-2 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-extrabold text-sm sm:text-base tracking-wide text-white shrink-0">
+                  AKA
+                </span>
+                <select
+                  value={redStudentId}
+                  onChange={(e) => setRedStudentId(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-xs bg-white text-zinc-950 font-bold text-sm focus:outline-none"
+                >
+                  <option value="">
+                    {students.length === 0 ? "AKA (No students)" : "Select AKA Student..."}
+                  </option>
+                  {students.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.student_code} — {s.name}
+                    </option>
                   ))}
-                </div>
+                </select>
               </div>
-            )}
+
+              <div className="relative flex-1 min-h-[165px] sm:min-h-[195px] bg-black flex items-center justify-center p-4">
+                {/* Circular S (Senshu) Badge */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!useSenshu) return;
+                    pushSnapshot();
+                    setSenshu((s) => (s === "Red" ? "None" : "Red"));
+                  }}
+                  title="Senshu Indicator"
+                  className={`absolute top-3 left-3 w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center font-bold text-xl transition-colors cursor-pointer ${
+                    senshu === "Red"
+                      ? "bg-yellow-400 text-black shadow-lg shadow-yellow-400/40"
+                      : "bg-zinc-400 text-black/80"
+                  }`}
+                >
+                  S
+                </button>
+
+                <span className="font-scoreboard text-8xl sm:text-9xl font-bold tracking-wider text-white tabular-nums leading-none">
+                  {redScore}
+                </span>
+              </div>
+            </div>
           </div>
 
-          {/* BLUE CORNER (AO) */}
-          <div className="kumite-corner lg:col-span-5 p-6 bg-gradient-to-br from-blue-700 via-blue-600 to-blue-800 flex flex-col justify-between gap-5">
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="px-3 py-1 rounded-lg bg-black/30 text-xs font-black tracking-widest uppercase">
-                  BLUE CORNER • AO
+          {/* RIGHT HALF: AO (BLUE) */}
+          <div className="bg-[#0095ff] p-2.5 sm:p-3 flex items-stretch gap-2.5 sm:gap-3">
+            {/* AO Selector + Digital Score Box */}
+            <div className="flex-1 flex flex-col gap-2 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-extrabold text-sm sm:text-base tracking-wide text-white shrink-0">
+                  AO
                 </span>
-                {useSenshu && (
-                  <button
-                    type="button"
-                    onClick={() => setSenshu((s) => (s === "Blue" ? "None" : "Blue"))}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-black cursor-pointer border ${
-                      senshu === "Blue"
-                        ? "bg-amber-400 text-zinc-950 border-amber-300"
-                        : "bg-black/25 text-white/75 border-white/20 hover:bg-black/40"
-                    }`}
-                  >
-                    <Flag className="w-3 h-3" />
-                    SENSHU
-                  </button>
-                )}
-              </div>
-
-              <select
-                value={blueStudentId}
-                onChange={(e) => setBlueStudentId(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-black/30 border border-white/25 text-white text-sm font-bold focus:outline-none focus:ring-2 focus:ring-white"
-              >
-                <option value="" className="text-zinc-900">
-                  {students.length === 0
-                    ? "No registered students"
-                    : "Select Blue Corner Student..."}
-                </option>
-                {students.map((s) => (
-                  <option key={s.id} value={s.id} className="text-zinc-900">
-                    {s.student_code} — {s.name}
+                <select
+                  value={blueStudentId}
+                  onChange={(e) => setBlueStudentId(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-xs bg-white text-zinc-950 font-bold text-sm focus:outline-none"
+                >
+                  <option value="">
+                    {students.length === 0 ? "AO (No students)" : "Select AO Student..."}
                   </option>
-                ))}
-              </select>
-              {blueStudent && (
-                <p className="text-xs text-blue-100 mt-1 font-medium">
-                  {blueStudent.belt_rank} • {blueStudent.batch_name}
-                </p>
-              )}
-            </div>
+                  {students.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.student_code} — {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            {/* Huge Blue Score */}
-            <div className="py-4 rounded-2xl bg-black/25 border border-white/15 text-center">
-              <div className="text-7xl sm:text-8xl font-black tracking-tighter leading-none tabular-nums">
-                {blueScore}
-              </div>
-              <div className="flex items-center justify-center gap-4 mt-3 text-xs font-bold text-blue-100">
-                <span>Yuko: {blueCounts.yuko}</span>
-                <span>Waza-ari: {blueCounts.wazaari}</span>
-                <span>Ippon: {blueCounts.ippon}</span>
-              </div>
-            </div>
+              <div className="relative flex-1 min-h-[165px] sm:min-h-[195px] bg-black flex items-center justify-center p-4">
+                {/* Circular S (Senshu) Badge */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!useSenshu) return;
+                    pushSnapshot();
+                    setSenshu((s) => (s === "Blue" ? "None" : "Blue"));
+                  }}
+                  title="Senshu Indicator"
+                  className={`absolute top-3 right-3 w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center font-bold text-xl transition-colors cursor-pointer ${
+                    senshu === "Blue"
+                      ? "bg-yellow-400 text-black shadow-lg shadow-yellow-400/40"
+                      : "bg-zinc-400 text-black/80"
+                  }`}
+                >
+                  S
+                </button>
 
-            {/* Blue Point Controls */}
-            <div className="space-y-2">
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Blue", "yuko", 1)}
-                  className="py-2.5 rounded-xl bg-white text-blue-700 hover:bg-blue-50 font-black text-xs sm:text-sm cursor-pointer shadow-sm"
-                >
-                  +1 Yuko
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Blue", "wazaari", 1)}
-                  className="py-2.5 rounded-xl bg-white text-blue-700 hover:bg-blue-50 font-black text-xs sm:text-sm cursor-pointer shadow-sm"
-                >
-                  +2 Waza-ari
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Blue", "ippon", 1)}
-                  className="py-2.5 rounded-xl bg-zinc-950 text-white hover:bg-zinc-900 font-black text-xs sm:text-sm cursor-pointer shadow-sm"
-                >
-                  +3 Ippon
-                </button>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Blue", "yuko", -1)}
-                  className="py-1.5 rounded-lg bg-black/30 hover:bg-black/45 text-white/90 text-xs font-bold cursor-pointer"
-                >
-                  -1 Yuko
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Blue", "wazaari", -1)}
-                  className="py-1.5 rounded-lg bg-black/30 hover:bg-black/45 text-white/90 text-xs font-bold cursor-pointer"
-                >
-                  -2 Waza-ari
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestPointChange("Blue", "ippon", -1)}
-                  className="py-1.5 rounded-lg bg-black/30 hover:bg-black/45 text-white/90 text-xs font-bold cursor-pointer"
-                >
-                  -3 Ippon
-                </button>
+                <span className="font-scoreboard text-8xl sm:text-9xl font-bold tracking-wider text-white tabular-nums leading-none">
+                  {blueScore}
+                </span>
               </div>
             </div>
 
-            {/* Blue Penalties */}
-            <div className="pt-2 border-t border-white/20 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold uppercase mr-1">Penalties:</span>
-                {PENALTY_LABELS.slice(0, maxPenalties).map((lbl, idx) => (
-                  <span
-                    key={lbl}
-                    className={`px-2 py-0.5 rounded text-[11px] font-black ${
-                      idx < bluePenalties
-                        ? "bg-amber-400 text-zinc-950"
-                        : "bg-black/30 text-white/40"
-                    }`}
-                  >
-                    {lbl}
-                  </span>
-                ))}
-              </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => requestPenaltyChange("Blue", -1)}
-                  className="p-1.5 rounded-lg bg-black/30 hover:bg-black/50 cursor-pointer"
-                  title="Remove penalty"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestPenaltyChange("Blue", 1)}
-                  className="p-1.5 rounded-lg bg-black/30 hover:bg-black/50 cursor-pointer"
-                  title="Add penalty"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
+            {/* Right Vertical Scoring Buttons */}
+            <div className="w-20 sm:w-24 flex flex-col gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => requestAddPoint("Blue", "ippon")}
+                className="flex-1 py-2.5 rounded-sm bg-black hover:bg-zinc-900 text-white font-bold text-xs sm:text-sm cursor-pointer active:scale-95 transition-transform"
+              >
+                Ippon
+              </button>
+              <button
+                type="button"
+                onClick={() => requestAddPoint("Blue", "wazaari")}
+                className="flex-1 py-2.5 rounded-sm bg-black hover:bg-zinc-900 text-white font-bold text-xs sm:text-sm cursor-pointer active:scale-95 transition-transform"
+              >
+                Wazaari
+              </button>
+              <button
+                type="button"
+                onClick={() => requestAddPoint("Blue", "yuko")}
+                className="flex-1 py-2.5 rounded-sm bg-black hover:bg-zinc-900 text-white font-bold text-xs sm:text-sm cursor-pointer active:scale-95 transition-transform"
+              >
+                Yuko
+              </button>
+              <button
+                type="button"
+                onClick={() => requestSubtractLast("Blue")}
+                title="Subtract points (with confirmation)"
+                className="flex-1 py-2 rounded-sm bg-black hover:bg-zinc-900 text-white font-black text-base cursor-pointer active:scale-95 transition-transform"
+              >
+                -
+              </button>
             </div>
           </div>
         </div>
 
-        {/* Bottom Save Strip */}
-        <div className="px-6 py-4 bg-zinc-900 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+        {/* LOWER CONSOLE: PENALTIES | K | - | CLOCK + WINNING GAP | + | K | PENALTIES */}
+        <div className="bg-black p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+          {/* Left AKA Penalty Grid */}
+          <div className="lg:col-span-4">{renderPenaltyGrid("Red")}</div>
+
+          {/* Center Clock & Utility Controls */}
+          <div className="lg:col-span-4 flex items-stretch gap-2">
+            {/* Left - and Yellow K */}
+            <div className="w-12 sm:w-14 flex flex-col gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => adjustClock(-10)}
+                title="Subtract 10 seconds from clock"
+                className="flex-1 bg-[#ff1e1e] hover:bg-red-500 text-white flex items-center justify-center font-black cursor-pointer"
+              >
+                <Minus className="w-6 h-6 stroke-[3]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleKiken("Red")}
+                title="Kiken (Red Forfeit)"
+                className={`flex-1 font-extrabold text-xl flex items-center justify-center cursor-pointer transition-colors ${
+                  kikenCorner === "Red"
+                    ? "bg-white text-red-600 ring-2 ring-yellow-400"
+                    : "bg-yellow-400 hover:bg-yellow-300 text-red-600"
+                }`}
+              >
+                K
+              </button>
+            </div>
+
+            {/* Center Digital Timer + Winning Gap + Icons */}
+            <div className="flex-1 flex flex-col min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (timeLeft === 0) setTimeLeft(durationSec);
+                  setRunning((r) => !r);
+                }}
+                title={running ? "Click to Pause Timer" : "Click to Start Timer"}
+                className={`flex-1 py-2 px-3 flex flex-col items-center justify-center cursor-pointer transition-colors ${
+                  timeLeft === 0
+                    ? "bg-red-900/80"
+                    : isAtoshiBaraku
+                    ? "bg-amber-700/80 animate-pulse"
+                    : "bg-[#607d8b] hover:bg-[#6a8897]"
+                }`}
+              >
+                <span className="font-scoreboard text-5xl sm:text-6xl font-bold tracking-wider text-white tabular-nums leading-none">
+                  {formatClock(timeLeft)}
+                </span>
+                <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-white/80">
+                  {running ? (
+                    <>
+                      <Pause className="w-3 h-3" /> Running (Tap to Pause)
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3 h-3" /> Paused (Tap to Start)
+                    </>
+                  )}
+                </span>
+              </button>
+
+              {/* Winning Gap Bar */}
+              <div className="bg-[#ff1e1e] py-1 px-2 flex items-center justify-center gap-2 text-xs sm:text-sm font-bold text-white">
+                <span>Winning Gap:</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={winningGap}
+                  onChange={(e) => setWinningGap(Math.max(0, Number(e.target.value || 0)))}
+                  className="w-11 bg-black/30 text-white text-center rounded px-1 py-0.5 font-extrabold focus:outline-none"
+                />
+              </div>
+
+              {/* Bottom Icon Bar */}
+              <div className="pt-2 flex items-center justify-around text-zinc-200">
+                <button
+                  type="button"
+                  onClick={handleUndoLast}
+                  title="Undo Last Point / Penalty"
+                  className="p-1.5 rounded hover:bg-zinc-800 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={requestReset}
+                  title="Reset Match"
+                  className="p-1.5 rounded hover:bg-zinc-800 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRunning((r) => !r)}
+                  title={running ? "Pause Clock" : "Start Clock"}
+                  className="p-1.5 rounded hover:bg-zinc-800 cursor-pointer text-emerald-400"
+                >
+                  {running ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsFullscreen((f) => !f)}
+                  title={isFullscreen ? "Exit Fullscreen" : "Fullscreen Scoreboard"}
+                  className="p-1.5 rounded hover:bg-zinc-800 cursor-pointer"
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="w-4 h-4" />
+                  ) : (
+                    <Maximize2 className="w-4 h-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHelpOpen(true)}
+                  title="Scoreboard Legend"
+                  className="p-1.5 rounded hover:bg-zinc-800 cursor-pointer"
+                >
+                  <HelpCircle className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Right + and Yellow K */}
+            <div className="w-12 sm:w-14 flex flex-col gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => adjustClock(10)}
+                title="Add 10 seconds to clock"
+                className="flex-1 bg-[#ff1e1e] hover:bg-red-500 text-white flex items-center justify-center font-black cursor-pointer"
+              >
+                <Plus className="w-6 h-6 stroke-[3]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleKiken("Blue")}
+                title="Kiken (Blue Forfeit)"
+                className={`flex-1 font-extrabold text-xl flex items-center justify-center cursor-pointer transition-colors ${
+                  kikenCorner === "Blue"
+                    ? "bg-white text-red-600 ring-2 ring-yellow-400"
+                    : "bg-yellow-400 hover:bg-yellow-300 text-red-600"
+                }`}
+              >
+                K
+              </button>
+            </div>
+          </div>
+
+          {/* Right AO Penalty Grid */}
+          <div className="lg:col-span-4">{renderPenaltyGrid("Blue")}</div>
+        </div>
+
+        {/* Hantei tie-breaker when time expires in a draw */}
+        {timeLeft === 0 && redScore === blueScore && (!useSenshu || senshu === "None") && kikenCorner === "None" && (
+          <div className="px-4 py-2.5 bg-zinc-900 border-t border-zinc-800 flex flex-wrap items-center justify-center gap-3">
+            <span className="text-xs font-bold uppercase text-zinc-300">
+              Tied at Full Time — Hantei Decision:
+            </span>
+            {["Red", "Draw", "Blue"].map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => setHanteiWinner(opt)}
+                className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                  hanteiWinner === opt
+                    ? opt === "Red"
+                      ? "bg-red-600 text-white"
+                      : opt === "Blue"
+                      ? "bg-sky-500 text-white"
+                      : "bg-white text-zinc-950"
+                    : "bg-zinc-800 text-zinc-400"
+                }`}
+              >
+                {opt === "Red" ? "AKA (Red)" : opt === "Blue" ? "AO (Blue)" : "Draw"}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Bottom Save Bar */}
+        <div className="px-4 py-3 bg-zinc-950 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-3">
           <input
             type="text"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="Match remarks (optional)..."
-            className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-red-600"
+            className="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-red-600"
           />
           {students.length < 2 && (
             <span className="text-xs text-amber-400 flex items-center gap-1.5 font-semibold">
@@ -953,7 +1115,7 @@ export default function KumiteScoreboardTab({
               type="button"
               onClick={handleSaveMatch}
               disabled={saving || students.length < 2}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 cursor-pointer shadow-sm"
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-bold bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 cursor-pointer shadow-sm"
             >
               <Save className="w-4 h-4" />
               {saving ? "Saving..." : editingId ? "Update Match Result" : "Save Match Result"}
@@ -970,7 +1132,7 @@ export default function KumiteScoreboardTab({
               Kumite Match History
             </h3>
             <p className="text-xs text-zinc-500">
-              Saved bouts, corner scores, penalties, and official winners
+              Saved bouts, AKA/AO scores, penalties, and official winners
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -980,8 +1142,8 @@ export default function KumiteScoreboardTab({
               className="px-3 py-1.5 rounded-xl border border-zinc-300 text-xs font-semibold bg-white"
             >
               <option value="All">All Results</option>
-              <option value="Red">Red Corner Wins</option>
-              <option value="Blue">Blue Corner Wins</option>
+              <option value="Red">AKA (Red) Wins</option>
+              <option value="Blue">AO (Blue) Wins</option>
               <option value="Draw">Draws</option>
             </select>
             <div className="relative">
@@ -1002,9 +1164,9 @@ export default function KumiteScoreboardTab({
             <thead className="bg-zinc-950 text-white text-xs uppercase">
               <tr>
                 <th className="py-3 px-4">Competition &amp; Round</th>
-                <th className="py-3 px-4">Red Corner (AKA)</th>
+                <th className="py-3 px-4">AKA (Red)</th>
                 <th className="py-3 px-4 text-center">Score</th>
-                <th className="py-3 px-4">Blue Corner (AO)</th>
+                <th className="py-3 px-4">AO (Blue)</th>
                 <th className="py-3 px-4">Winner</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
@@ -1102,7 +1264,23 @@ export default function KumiteScoreboardTab({
         </div>
       </div>
 
-      {/* Confirmation dialog for Subtract/Add/Reset */}
+      {/* Help Legend Modal */}
+      <Modal
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        title="Kumite Scoreboard Controls Legend"
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-2.5 text-sm text-zinc-700">
+          <p><b>Ippon / Wazaari / Yuko:</b> Awards +3, +2, or +1 points.</p>
+          <p><b>- (Score Button):</b> Subtracts last awarded point with confirmation.</p>
+          <p><b>1C / 2C / 3C / HC / H:</b> Penalty warnings (Chui 1–3, Hansoku-Chui, Hansoku DQ).</p>
+          <p><b>S (Senshu):</b> First unopposed point advantage (breaks ties at full time).</p>
+          <p><b>K (Kiken):</b> Forfeit / withdrawal — opponent wins immediately.</p>
+          <p><b>Clock:</b> Tap the <code>02:00</code> clock to Start/Pause; use red <code>-</code> / <code>+</code> to adjust time by 10 seconds.</p>
+        </div>
+      </Modal>
+
       <ConfirmDialog
         open={Boolean(pendingAction)}
         onClose={() => setPendingAction(null)}
