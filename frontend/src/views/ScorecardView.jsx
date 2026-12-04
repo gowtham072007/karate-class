@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Award, Swords, FileBarChart2, SlidersHorizontal } from "lucide-react";
+import {
+  Award,
+  Swords,
+  FileBarChart2,
+  SlidersHorizontal,
+  Maximize2,
+  Minimize2,
+  Columns,
+  Monitor,
+} from "lucide-react";
 import { api } from "../api";
 import Modal from "../components/Modal";
 import KataScorecardTab from "./scorecard/KataScorecardTab";
@@ -9,6 +18,7 @@ import ScorecardReportsTab from "./scorecard/ScorecardReportsTab";
 export default function ScorecardView({ academy = {}, userRole = "admin", notify }) {
   const isMaster = userRole === "master_admin";
   const [tab, setTab] = useState("kata"); // kata | kumite | reports
+  const [screenMode, setScreenMode] = useState("normal"); // normal | half | full
   const [students, setStudents] = useState([]);
   const [config, setConfig] = useState({
     kata_scoring_method: "drop_high_low_sum",
@@ -42,6 +52,15 @@ export default function ScorecardView({ academy = {}, userRole = "admin", notify
     loadInitial();
   }, [loadInitial]);
 
+  useEffect(() => {
+    if (screenMode !== "full") return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setScreenMode("normal");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [screenMode]);
+
   const handleSaveConfig = async (e) => {
     e.preventDefault();
     setSavingConfig(true);
@@ -66,8 +85,68 @@ export default function ScorecardView({ academy = {}, userRole = "admin", notify
     }
   };
 
+  const renderScreenModeToggle = (compact = false) => (
+    <div
+      className="inline-flex items-center rounded-xl bg-zinc-200/75 p-1"
+      role="group"
+      aria-label="Scorecard screen mode"
+    >
+      <button
+        type="button"
+        onClick={() => setScreenMode("normal")}
+        title="Normal View"
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+          screenMode === "normal"
+            ? "bg-zinc-950 text-white shadow-xs"
+            : "text-zinc-600 hover:text-zinc-950"
+        }`}
+      >
+        <Monitor className="w-3.5 h-3.5" />
+        {!compact && <span>Normal</span>}
+      </button>
+      <button
+        type="button"
+        onClick={() => setScreenMode("half")}
+        title="Half Screen Mode (50% Split View)"
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+          screenMode === "half"
+            ? "bg-red-600 text-white shadow-xs"
+            : "text-zinc-600 hover:text-zinc-950"
+        }`}
+      >
+        <Columns className="w-3.5 h-3.5" />
+        <span>Half Screen</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setScreenMode("full")}
+        title="Full Screen Mode (Press Esc to Exit)"
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+          screenMode === "full"
+            ? "bg-red-600 text-white shadow-xs"
+            : "text-zinc-600 hover:text-zinc-950"
+        }`}
+      >
+        {screenMode === "full" ? (
+          <Minimize2 className="w-3.5 h-3.5" />
+        ) : (
+          <Maximize2 className="w-3.5 h-3.5" />
+        )}
+        <span>Full Screen</span>
+      </button>
+    </div>
+  );
+
+  const isOverlayFull = screenMode === "full" && tab !== "kumite";
+
   return (
-    <div className="space-y-6 animate-fade-slide">
+    <div
+      className={
+        isOverlayFull
+          ? "fixed inset-0 z-[95] bg-zinc-50 overflow-y-auto p-4 sm:p-6 space-y-5"
+          : "space-y-6 animate-fade-slide"
+      }
+    >
       {/* Header & Main Module Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -119,6 +198,8 @@ export default function ScorecardView({ academy = {}, userRole = "admin", notify
             </button>
           </div>
 
+          {renderScreenModeToggle()}
+
           {isMaster && (
             <button
               type="button"
@@ -140,6 +221,8 @@ export default function ScorecardView({ academy = {}, userRole = "admin", notify
           students={students}
           config={config}
           academy={academy}
+          screenMode={screenMode}
+          onChangeScreenMode={setScreenMode}
           onOpenConfig={
             isMaster
               ? () => {
@@ -157,6 +240,8 @@ export default function ScorecardView({ academy = {}, userRole = "admin", notify
           students={students}
           config={config}
           academy={academy}
+          screenMode={screenMode}
+          onChangeScreenMode={setScreenMode}
           onOpenConfig={
             isMaster
               ? () => {
@@ -170,11 +255,13 @@ export default function ScorecardView({ academy = {}, userRole = "admin", notify
       )}
 
       {tab === "reports" && (
-        <ScorecardReportsTab
-          students={students}
-          academy={academy}
-          notify={notify}
-        />
+        <div className={screenMode === "half" ? "w-full lg:w-1/2 mx-auto" : ""}>
+          <ScorecardReportsTab
+            students={students}
+            academy={academy}
+            notify={notify}
+          />
+        </div>
       )}
 
       {/* Rules & Scoring Configuration Modal */}

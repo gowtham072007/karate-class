@@ -8,6 +8,9 @@ import {
   Trophy,
   SlidersHorizontal,
   RotateCcw,
+  Maximize2,
+  Minimize2,
+  Columns,
 } from "lucide-react";
 import { api } from "../../api";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -77,6 +80,8 @@ export default function KataScorecardTab({
   students = [],
   config,
   academy,
+  screenMode = "normal",
+  onChangeScreenMode,
   onOpenConfig,
   notify,
 }) {
@@ -273,8 +278,11 @@ export default function KataScorecardTab({
   const maxScale = config?.kata_max_score ?? 10;
   const isDropRule = form.scoring_method.startsWith("drop_high_low");
 
+  const isHalf = screenMode === "half";
+  const isFull = screenMode === "full";
+
   return (
-    <div className="space-y-6">
+    <div className={isHalf ? "grid grid-cols-1 xl:grid-cols-2 gap-6 items-start" : "space-y-6"}>
       {/* Judging & Score Entry Panel */}
       <form
         onSubmit={handleSave}
@@ -289,7 +297,39 @@ export default function KataScorecardTab({
               5-Judge panel decimal scoring • Scale {minScale}–{maxScale}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onChangeScreenMode && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onChangeScreenMode(isHalf ? "normal" : "half")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    isHalf
+                      ? "bg-red-600 text-white"
+                      : "bg-zinc-800 hover:bg-zinc-700 text-zinc-200"
+                  }`}
+                >
+                  <Columns className="w-3.5 h-3.5" />
+                  Half Screen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeScreenMode(isFull ? "normal" : "full")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    isFull
+                      ? "bg-red-600 text-white"
+                      : "bg-zinc-800 hover:bg-zinc-700 text-zinc-200"
+                  }`}
+                >
+                  {isFull ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                  {isFull ? "Exit Full" : "Full Screen"}
+                </button>
+              </>
+            )}
             {onOpenConfig && (
               <button
                 type="button"
@@ -557,7 +597,9 @@ export default function KataScorecardTab({
         </div>
       </form>
 
-      {/* Student-Wise Kata Results */}
+      {/* Student-Wise Kata Results & History Wrapper for Half Screen Split */}
+      <div className="space-y-6">
+        {/* Student-Wise Kata Results */}
       <div className="rounded-2xl bg-white border border-zinc-200 p-5 shadow-xs">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
@@ -752,6 +794,8 @@ export default function KataScorecardTab({
             </tbody>
           </table>
         </div>
+      </div>
+
       </div>
 
       <PrintableScorecardModal

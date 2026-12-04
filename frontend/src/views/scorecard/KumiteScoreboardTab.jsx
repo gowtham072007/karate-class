@@ -15,6 +15,7 @@ import {
   ArrowLeft,
   Maximize2,
   Minimize2,
+  Columns,
   HelpCircle,
   Plus,
   Minus,
@@ -36,6 +37,8 @@ export default function KumiteScoreboardTab({
   students = [],
   config,
   academy,
+  screenMode = "normal",
+  onChangeScreenMode,
   onOpenConfig,
   notify,
 }) {
@@ -74,8 +77,13 @@ export default function KumiteScoreboardTab({
 
   const [confirmOnAdd, setConfirmOnAdd] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [localMode, setLocalMode] = useState(screenMode);
   const [helpOpen, setHelpOpen] = useState(false);
+
+  const activeMode = onChangeScreenMode ? screenMode : localMode;
+  const setScreenMode = onChangeScreenMode || setLocalMode;
+  const isFullscreen = activeMode === "full";
+  const isHalf = activeMode === "half";
 
   // Match history
   const [matches, setMatches] = useState([]);
@@ -567,7 +575,9 @@ export default function KumiteScoreboardTab({
               key={item.label}
               type="button"
               onClick={() => setPenaltyLevel(corner, item.level)}
-              className={`h-14 sm:h-16 flex items-center justify-center font-extrabold text-xl sm:text-2xl border border-yellow-400/70 transition-colors cursor-pointer ${
+              className={`${
+                isHalf ? "h-11 text-base" : "h-14 sm:h-16 text-xl sm:text-2xl"
+              } flex items-center justify-center font-extrabold border border-yellow-400/70 transition-colors cursor-pointer ${
                 active
                   ? isH
                     ? "bg-red-600 text-white"
@@ -592,7 +602,9 @@ export default function KumiteScoreboardTab({
             setSenshu((s) => (s === corner ? "None" : corner));
           }}
           title="Toggle Senshu (First Unopposed Point)"
-          className={`h-14 sm:h-16 flex items-center justify-center font-extrabold text-xl sm:text-2xl border border-yellow-400/70 transition-colors cursor-pointer ${
+          className={`${
+            isHalf ? "h-11 text-base" : "h-14 sm:h-16 text-xl sm:text-2xl"
+          } flex items-center justify-center font-extrabold border border-yellow-400/70 transition-colors cursor-pointer ${
             isSenshu
               ? "bg-yellow-400 text-black"
               : "bg-black text-yellow-400 hover:bg-zinc-900"
@@ -604,10 +616,8 @@ export default function KumiteScoreboardTab({
     );
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Match Setup Strip */}
-      <div className="rounded-2xl bg-white border border-zinc-200 p-4 shadow-xs space-y-3">
+  const matchSetupPanel = (
+    <div className="rounded-2xl bg-white border border-zinc-200 p-4 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-zinc-100">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-red-600" />
@@ -712,8 +722,9 @@ export default function KumiteScoreboardTab({
           </div>
         </div>
       </div>
+  );
 
-      {/* ELECTRONIC KUMITE SCOREBOARD */}
+  const scoreboardPanel = (
       <div
         className={`kumite-corner bg-black text-white overflow-hidden shadow-2xl border-2 border-zinc-800 ${
           isFullscreen
@@ -721,27 +732,64 @@ export default function KumiteScoreboardTab({
             : "rounded-2xl"
         }`}
       >
-        {/* Top Live Winner Banner */}
+        {/* Top Live Winner Banner & Screen Mode Controls */}
         <div className="px-4 py-2 bg-zinc-950 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-bold uppercase tracking-widest text-zinc-400">
             {competitionName || "KUMITE ELECTRONIC SCOREBOARD"}{" "}
             {category ? `• ${category}` : ""} • {roundNumber}
           </div>
-          <div
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase ${
-              matchOutcome.winner === "Red"
-                ? "bg-red-600 text-white"
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase ${
+                matchOutcome.winner === "Red"
+                  ? "bg-red-600 text-white"
+                  : matchOutcome.winner === "Blue"
+                  ? "bg-sky-500 text-white"
+                  : "bg-zinc-800 text-zinc-300"
+              }`}
+            >
+              <Trophy className="w-3.5 h-3.5" />
+              {matchOutcome.winner === "Red"
+                ? `AKA ${matchOutcome.decided ? "WINS" : "LEADS"} (${matchOutcome.reason})`
                 : matchOutcome.winner === "Blue"
-                ? "bg-sky-500 text-white"
-                : "bg-zinc-800 text-zinc-300"
-            }`}
-          >
-            <Trophy className="w-3.5 h-3.5" />
-            {matchOutcome.winner === "Red"
-              ? `AKA ${matchOutcome.decided ? "WINS" : "LEADS"} (${matchOutcome.reason})`
-              : matchOutcome.winner === "Blue"
-              ? `AO ${matchOutcome.decided ? "WINS" : "LEADS"} (${matchOutcome.reason})`
-              : matchOutcome.reason}
+                ? `AO ${matchOutcome.decided ? "WINS" : "LEADS"} (${matchOutcome.reason})`
+                : matchOutcome.reason}
+            </div>
+            <button
+              type="button"
+              onClick={() => setScreenMode(isHalf ? "normal" : "half")}
+              title="Toggle Half Screen Mode"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                isHalf
+                  ? "bg-red-600 text-white"
+                  : "bg-zinc-800 hover:bg-zinc-700 text-zinc-200"
+              }`}
+            >
+              <Columns className="w-3 h-3" />
+              Half Screen
+            </button>
+            <button
+              type="button"
+              onClick={() => setScreenMode(isFullscreen ? "normal" : "full")}
+              title={isFullscreen ? "Exit Full Screen (Esc)" : "Full Screen Scoreboard"}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                isFullscreen
+                  ? "bg-red-600 text-white"
+                  : "bg-zinc-800 hover:bg-zinc-700 text-zinc-200"
+              }`}
+            >
+              {isFullscreen ? (
+                <>
+                  <Minimize2 className="w-3 h-3" />
+                  Exit Full
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3 h-3" />
+                  Full Screen
+                </>
+              )}
+            </button>
           </div>
         </div>
 
@@ -758,9 +806,9 @@ export default function KumiteScoreboardTab({
           </button>
 
           {/* LEFT HALF: AKA (RED) */}
-          <div className="bg-[#ff1e1e] p-2.5 sm:p-3 flex items-stretch gap-2.5 sm:gap-3">
+          <div className={`bg-[#ff1e1e] flex items-stretch ${isHalf ? "p-2 gap-2" : "p-2.5 sm:p-3 gap-2.5 sm:gap-3"}`}>
             {/* Left Vertical Scoring Buttons */}
-            <div className="w-20 sm:w-24 flex flex-col gap-1.5 shrink-0">
+            <div className={`${isHalf ? "w-14 sm:w-16" : "w-20 sm:w-24"} flex flex-col gap-1.5 shrink-0`}>
               <button
                 type="button"
                 onClick={() => requestAddPoint("Red", "ippon")}
@@ -814,7 +862,7 @@ export default function KumiteScoreboardTab({
                 </select>
               </div>
 
-              <div className="relative flex-1 min-h-[165px] sm:min-h-[195px] bg-black flex items-center justify-center p-4">
+              <div className={`relative flex-1 ${isHalf ? "min-h-[135px] p-3" : "min-h-[165px] sm:min-h-[195px] p-4"} bg-black flex items-center justify-center`}>
                 {/* Circular S (Senshu) Badge */}
                 <button
                   type="button"
@@ -824,7 +872,7 @@ export default function KumiteScoreboardTab({
                     setSenshu((s) => (s === "Red" ? "None" : "Red"));
                   }}
                   title="Senshu Indicator"
-                  className={`absolute top-3 left-3 w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center font-bold text-xl transition-colors cursor-pointer ${
+                  className={`absolute top-2.5 left-2.5 ${isHalf ? "w-9 h-9 text-base" : "w-11 h-11 sm:w-12 sm:h-12 text-xl"} rounded-full flex items-center justify-center font-bold transition-colors cursor-pointer ${
                     senshu === "Red"
                       ? "bg-yellow-400 text-black shadow-lg shadow-yellow-400/40"
                       : "bg-zinc-400 text-black/80"
@@ -833,7 +881,7 @@ export default function KumiteScoreboardTab({
                   S
                 </button>
 
-                <span className="font-scoreboard text-8xl sm:text-9xl font-bold tracking-wider text-white tabular-nums leading-none">
+                <span className={`font-scoreboard ${isHalf ? "text-6xl sm:text-7xl" : "text-8xl sm:text-9xl"} font-bold tracking-wider text-white tabular-nums leading-none`}>
                   {redScore}
                 </span>
               </div>
@@ -841,7 +889,7 @@ export default function KumiteScoreboardTab({
           </div>
 
           {/* RIGHT HALF: AO (BLUE) */}
-          <div className="bg-[#0095ff] p-2.5 sm:p-3 flex items-stretch gap-2.5 sm:gap-3">
+          <div className={`bg-[#0095ff] flex items-stretch ${isHalf ? "p-2 gap-2" : "p-2.5 sm:p-3 gap-2.5 sm:gap-3"}`}>
             {/* AO Selector + Digital Score Box */}
             <div className="flex-1 flex flex-col gap-2 min-w-0">
               <div className="flex items-center gap-2">
@@ -864,7 +912,7 @@ export default function KumiteScoreboardTab({
                 </select>
               </div>
 
-              <div className="relative flex-1 min-h-[165px] sm:min-h-[195px] bg-black flex items-center justify-center p-4">
+              <div className={`relative flex-1 ${isHalf ? "min-h-[135px] p-3" : "min-h-[165px] sm:min-h-[195px] p-4"} bg-black flex items-center justify-center`}>
                 {/* Circular S (Senshu) Badge */}
                 <button
                   type="button"
@@ -874,7 +922,7 @@ export default function KumiteScoreboardTab({
                     setSenshu((s) => (s === "Blue" ? "None" : "Blue"));
                   }}
                   title="Senshu Indicator"
-                  className={`absolute top-3 right-3 w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center font-bold text-xl transition-colors cursor-pointer ${
+                  className={`absolute top-2.5 right-2.5 ${isHalf ? "w-9 h-9 text-base" : "w-11 h-11 sm:w-12 sm:h-12 text-xl"} rounded-full flex items-center justify-center font-bold transition-colors cursor-pointer ${
                     senshu === "Blue"
                       ? "bg-yellow-400 text-black shadow-lg shadow-yellow-400/40"
                       : "bg-zinc-400 text-black/80"
@@ -883,14 +931,14 @@ export default function KumiteScoreboardTab({
                   S
                 </button>
 
-                <span className="font-scoreboard text-8xl sm:text-9xl font-bold tracking-wider text-white tabular-nums leading-none">
+                <span className={`font-scoreboard ${isHalf ? "text-6xl sm:text-7xl" : "text-8xl sm:text-9xl"} font-bold tracking-wider text-white tabular-nums leading-none`}>
                   {blueScore}
                 </span>
               </div>
             </div>
 
             {/* Right Vertical Scoring Buttons */}
-            <div className="w-20 sm:w-24 flex flex-col gap-1.5 shrink-0">
+            <div className={`${isHalf ? "w-14 sm:w-16" : "w-20 sm:w-24"} flex flex-col gap-1.5 shrink-0`}>
               <button
                 type="button"
                 onClick={() => requestAddPoint("Blue", "ippon")}
@@ -925,14 +973,14 @@ export default function KumiteScoreboardTab({
         </div>
 
         {/* LOWER CONSOLE: PENALTIES | K | - | CLOCK + WINNING GAP | + | K | PENALTIES */}
-        <div className="bg-black p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+        <div className={`bg-black grid grid-cols-1 lg:grid-cols-12 items-stretch ${isHalf ? "p-2.5 gap-2" : "p-3 sm:p-4 gap-3"}`}>
           {/* Left AKA Penalty Grid */}
           <div className="lg:col-span-4">{renderPenaltyGrid("Red")}</div>
 
           {/* Center Clock & Utility Controls */}
-          <div className="lg:col-span-4 flex items-stretch gap-2">
+          <div className="lg:col-span-4 flex items-stretch gap-1.5 sm:gap-2">
             {/* Left - and Yellow K */}
-            <div className="w-12 sm:w-14 flex flex-col gap-1.5 shrink-0">
+            <div className={`${isHalf ? "w-9 sm:w-10" : "w-12 sm:w-14"} flex flex-col gap-1.5 shrink-0`}>
               <button
                 type="button"
                 onClick={() => adjustClock(-10)}
@@ -969,7 +1017,7 @@ export default function KumiteScoreboardTab({
                     : "bg-[#607d8b] hover:bg-[#6a8897]"
                 }`}
               >
-                <span className="font-scoreboard text-5xl sm:text-6xl font-bold tracking-wider text-white tabular-nums leading-none">
+                <span className={`font-scoreboard ${isHalf ? "text-3xl sm:text-4xl" : "text-5xl sm:text-6xl"} font-bold tracking-wider text-white tabular-nums leading-none`}>
                   {formatClock(timeLeft)}
                 </span>
                 <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-white/80">
@@ -1026,9 +1074,17 @@ export default function KumiteScoreboardTab({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsFullscreen((f) => !f)}
-                  title={isFullscreen ? "Exit Fullscreen" : "Fullscreen Scoreboard"}
-                  className="p-1.5 rounded hover:bg-zinc-800 cursor-pointer"
+                  onClick={() => setScreenMode(isHalf ? "normal" : "half")}
+                  title={isHalf ? "Exit Half Screen" : "Half Screen Mode"}
+                  className={`p-1.5 rounded hover:bg-zinc-800 cursor-pointer ${isHalf ? "text-red-400" : ""}`}
+                >
+                  <Columns className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScreenMode(isFullscreen ? "normal" : "full")}
+                  title={isFullscreen ? "Exit Full Screen" : "Full Screen Scoreboard"}
+                  className={`p-1.5 rounded hover:bg-zinc-800 cursor-pointer ${isFullscreen ? "text-red-400" : ""}`}
                 >
                   {isFullscreen ? (
                     <Minimize2 className="w-4 h-4" />
@@ -1048,7 +1104,7 @@ export default function KumiteScoreboardTab({
             </div>
 
             {/* Right + and Yellow K */}
-            <div className="w-12 sm:w-14 flex flex-col gap-1.5 shrink-0">
+            <div className={`${isHalf ? "w-9 sm:w-10" : "w-12 sm:w-14"} flex flex-col gap-1.5 shrink-0`}>
               <button
                 type="button"
                 onClick={() => adjustClock(10)}
@@ -1077,7 +1133,7 @@ export default function KumiteScoreboardTab({
         </div>
 
         {/* Hantei tie-breaker when time expires in a draw */}
-        {timeLeft === 0 && redScore === blueScore && (!useSenshu || senshu === "None") && kikenCorner === "None" && (
+        {durationSec > 0 && timeLeft === 0 && redScore === blueScore && (!useSenshu || senshu === "None") && kikenCorner === "None" && (
           <div className="px-4 py-2.5 bg-zinc-900 border-t border-zinc-800 flex flex-wrap items-center justify-center gap-3">
             <span className="text-xs font-bold uppercase text-zinc-300">
               Tied at Full Time — Hantei Decision:
@@ -1140,8 +1196,9 @@ export default function KumiteScoreboardTab({
           </div>
         </div>
       </div>
+  );
 
-      {/* Saved Kumite Match History */}
+  const matchHistoryPanel = (
       <div className="rounded-2xl bg-white border border-zinc-200 shadow-xs overflow-hidden">
         <div className="px-5 py-4 border-b border-zinc-200 flex flex-wrap items-center justify-between gap-3 bg-zinc-50">
           <div>
@@ -1280,6 +1337,25 @@ export default function KumiteScoreboardTab({
           </table>
         </div>
       </div>
+  );
+
+  return (
+    <>
+      {isHalf ? (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
+          <div>{scoreboardPanel}</div>
+          <div className="space-y-5">
+            {matchSetupPanel}
+            {matchHistoryPanel}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {matchSetupPanel}
+          {scoreboardPanel}
+          {matchHistoryPanel}
+        </div>
+      )}
 
       {/* Help Legend Modal */}
       <Modal
@@ -1294,7 +1370,7 @@ export default function KumiteScoreboardTab({
           <p><b>1C / 2C / 3C / HC / H:</b> Penalty warnings (Chui 1–3, Hansoku-Chui, Hansoku DQ).</p>
           <p><b>S (Senshu):</b> First unopposed point advantage (breaks ties at full time).</p>
           <p><b>K (Kiken):</b> Forfeit / withdrawal — opponent wins immediately.</p>
-          <p><b>Clock:</b> Tap the <code>02:00</code> clock to Start/Pause; use red <code>-</code> / <code>+</code> to adjust time by 10 seconds.</p>
+          <p><b>Clock:</b> Tap the <code>00:00</code> clock to Start/Pause; use red <code>-</code> / <code>+</code> to adjust time by 10 seconds.</p>
         </div>
       </Modal>
 
@@ -1329,6 +1405,6 @@ export default function KumiteScoreboardTab({
             : ""
         }
       />
-    </div>
+    </>
   );
 }
